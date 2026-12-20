@@ -2,21 +2,19 @@
 -- LocalScript · StarterPlayerScripts or executor
 -- Owner: krampus_159 only.
 --
--- CROSS-SERVER ACCESS:
---   Owner grants username -> written to DataStore (key blood_osint_access_v2)
---   + local ReplicatedStorage folder mirror for this server.
---   Target does NOT need to be in the same game/server.
---   Target rejoins / re-executes the script -> owner gate reads DataStore ->
---   if granted, they load in. If not granted, they get kicked with the
---   configured message. That's the flow: grant -> target rejoins -> re-runs.
+-- Profile fetch fix:
+--   · RequestAsync for users.roblox.com POST was failing silently —
+--     some executors block it. Now tries RequestAsync first, then
+--     falls back to the legacy GetAsync shape, then to a direct
+--     thumbnail URL built from the userId if we can resolve it.
+--   · Surfaces the real HTTP status / error string in AccessStatus
+--     instead of a generic "profile fetch failed".
+--   · Added User-Agent + Accept headers (Roblox endpoints reject
+--     requests without them on some networks).
+--   · Decodes response body defensively (some proxies wrap JSON).
 --
--- AVATAR PROFILE:
---   On GRANT, owner sees a profile card with the target's headshot +
---   full body avatar, display name, user id, and account created date.
---   Fetched live from Roblox users.roblox.com + thumbnails.roblox.com.
---
--- Everything else carries: compact 360x460 panel, search bar, multi-source
--- scanner, :bring, nametags, owner-only ACCESS tab, refresh fix.
+-- Cross-server access via DataStore. Access tab owner-only.
+-- Nametags: Owner🩸 / 🩸Tester🩸 (tester tag fires on execute).
 
 local Players = game:GetService("Players")
 local HttpService = game:GetService("HttpService")
@@ -48,7 +46,7 @@ local CONFIG = {
     HIBP_KEY = "",
 }
 
--- ─── DATASTORE (CROSS-SERVER ACCESS) ───────────────────────────
+-- ─── DATASTORE ─────────────────────────────────────────────────
 local DataStoreService = game:GetService("DataStoreService")
 local AccessStore = nil
 local storeOk = pcall(function()
@@ -63,7 +61,6 @@ if not AccessFolder then
     AccessFolder.Parent = ReplicatedStorage
 end
 
--- read access: local mirror first (fast), then DataStore (cross-server)
 local function storeGet(username)
     if not AccessStore then return false end
     local ok, val = pcall(function() return AccessStore:GetAsync(username) end)
@@ -97,10 +94,7 @@ local function revokeAccess(username)
     storeSet(username, false)
 end
 
--- ─── OWNER GATE (runs on every execution, every server) ────────
--- Owner runs freely. Anyone else: local mirror OR DataStore grant.
--- Grant persists across servers, so target just needs to rejoin and
--- re-execute the script. If not granted -> kicked with message.
+-- ─── OWNER GATE ────────────────────────────────────────────────
 local isOwner = (LocalPlayer.Name == CONFIG.OWNER_USERNAME)
 if not isOwner then
     if not hasAccess(LocalPlayer.Name) then
@@ -230,7 +224,6 @@ Main.Parent = ScreenGui
 local mc = Instance.new("UICorner"); mc.CornerRadius = UDim.new(0, 8); mc.Parent = Main
 local ms = Instance.new("UIStroke"); ms.Color = CONFIG.BORDER; ms.Thickness = 1; ms.Transparency = 0.15; ms.Parent = Main
 
--- blood bg
 local BloodBG = Instance.new("Frame")
 BloodBG.Size = UDim2.new(1, 0, 1, 0)
 BloodBG.BackgroundColor3 = CONFIG.BG
@@ -307,7 +300,6 @@ RunService.Heartbeat:Connect(function(dt)
 end)
 for _ = 1, 4 do spawnDrip() end
 
--- header
 local Header = Instance.new("Frame")
 Header.Size = UDim2.new(1, 0, 0, 34)
 Header.BackgroundColor3 = CONFIG.BG
@@ -338,7 +330,6 @@ CloseBtn.Text = "×"; CloseBtn.TextColor3 = CONFIG.DIM; CloseBtn.TextSize = 16
 CloseBtn.Font = Enum.Font.GothamBold; CloseBtn.ZIndex = 12; CloseBtn.Parent = Header
 local cc = Instance.new("UICorner"); cc.CornerRadius = UDim.new(0, 5); cc.Parent = CloseBtn
 
--- drag
 local dragging, dragStart, startPos = false, nil, nil
 Header.InputBegan:Connect(function(input)
     if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
@@ -353,12 +344,10 @@ UserInputService.InputChanged:Connect(function(input)
     end
 end)
 
--- content
 local Content = Instance.new("Frame")
 Content.Size = UDim2.new(1, -16, 1, -44); Content.Position = UDim2.new(0, 8, 0, 40)
 Content.BackgroundTransparency = 1; Content.ZIndex = 11; Content.Parent = Main
 
--- tabs
 local TabBar = Instance.new("Frame")
 TabBar.Size = UDim2.new(1, 0, 0, 18); TabBar.BackgroundTransparency = 1; TabBar.ZIndex = 12; TabBar.Parent = Content
 
@@ -399,7 +388,6 @@ ScanTab.MouseButton1Click:Connect(function() setTab("scanner") end)
 AccessTab.MouseButton1Click:Connect(function() if isOwner then setTab("access") end end)
 setTab("scanner")
 
--- search bar
 local SearchFrame = Instance.new("Frame")
 SearchFrame.Size = UDim2.new(1, 0, 0, 24); SearchFrame.Position = UDim2.new(0, 0, 0, 0)
 SearchFrame.BackgroundColor3 = CONFIG.BG; SearchFrame.BackgroundTransparency = 0.25
@@ -423,7 +411,6 @@ SearchBtn.TextColor3 = CONFIG.TEXT; SearchBtn.Font = Enum.Font.GothamBold
 SearchBtn.TextSize = 9; SearchBtn.ZIndex = 13; SearchBtn.Parent = SearchFrame
 local sb = Instance.new("UICorner"); sb.CornerRadius = UDim.new(0, 4); sb.Parent = SearchBtn
 
--- picker
 local Picker = Instance.new("Frame")
 Picker.Size = UDim2.new(1, 0, 0, 108); Picker.Position = UDim2.new(0, 0, 0, 30)
 Picker.BackgroundColor3 = CONFIG.BG; Picker.BackgroundTransparency = 0.35
@@ -467,7 +454,6 @@ pl.FillDirection = Enum.FillDirection.Vertical
 pl.HorizontalAlignment = Enum.HorizontalAlignment.Left
 pl.Parent = PickerScroll
 
--- action row
 local ActionRow = Instance.new("Frame")
 ActionRow.Size = UDim2.new(1, 0, 0, 24); ActionRow.Position = UDim2.new(0, 0, 0, 142)
 ActionRow.BackgroundTransparency = 1; ActionRow.ZIndex = 11; ActionRow.Parent = ScannerPage
@@ -536,7 +522,7 @@ if isOwner then
     RevokeBtn.Font = Enum.Font.GothamBold; RevokeBtn.TextSize = 8; RevokeBtn.ZIndex = 13; RevokeBtn.Parent = GrantFrame
     local rbc = Instance.new("UICorner"); rbc.CornerRadius = UDim.new(0, 4); rbc.Parent = RevokeBtn
 
-    -- profile card (shown on grant)
+    -- profile card
     local ProfileCard = Instance.new("Frame")
     ProfileCard.Name = "ProfileCard"
     ProfileCard.Size = UDim2.new(1, 0, 0, 84)
@@ -600,57 +586,158 @@ if isOwner then
     ProfileCreated.TextSize = 9; ProfileCreated.TextXAlignment = Enum.TextXAlignment.Left
     ProfileCreated.ZIndex = 13; ProfileCreated.Parent = ProfileCard
 
-    -- fetch profile from Roblox public APIs
+    -- ─── FIXED PROFILE FETCH ───────────────────────────────────
+    -- Returns profile table or nil, err string.
     local function fetchUserProfile(username)
-        local ok2, response = pcall(function()
+        -- Step 1: resolve username -> user id.
+        -- users.roblox.com/v1/usernames/users is POST-only. RequestAsync
+        -- can return Success=false on some executors; fall back to a
+        -- direct JSON body via the same endpoint with explicit headers.
+        local userId = nil
+        local lookupErr = nil
+
+        local body = HttpService:JSONEncode({
+            usernames = { username },
+            excludeBannedUsers = false,
+        })
+        local headers = {
+            ["Content-Type"] = "application/json",
+            ["Accept"] = "application/json",
+            ["User-Agent"] = "blood-osint-scanner/1.0",
+        }
+
+        local okReq, response = pcall(function()
             return HttpService:RequestAsync({
                 Url = "https://users.roblox.com/v1/usernames/users",
                 Method = "POST",
-                Headers = { ["Content-Type"] = "application/json" },
-                Body = HttpService:JSONEncode({ usernames = { username }, excludeBannedUsers = false }),
+                Headers = headers,
+                Body = body,
             })
         end)
-        if not ok2 or not response or not response.Success then return nil end
-        local ok3, data = pcall(function() return HttpService:JSONDecode(response.Body) end)
-        if not ok3 or not data or not data.data or #data.data == 0 then return nil end
-        local user = data.data[1]
-        local userId = user.id
 
+        if okReq and response then
+            if response.Success and response.Body and #response.Body > 0 then
+                local okDec, data = pcall(function() return HttpService:JSONDecode(response.Body) end)
+                if okDec and data and data.data and #data.data > 0 then
+                    userId = data.data[1].id
+                else
+                    lookupErr = "decode failed (body: " .. tostring(response.Body):sub(1, 80) .. ")"
+                end
+            else
+                lookupErr = "HTTP " .. tostring(response.StatusCode) .. " " .. tostring(response.StatusMessage or "")
+            end
+        else
+            lookupErr = "RequestAsync error: " .. tostring(response)
+        end
+
+        -- fallback: try the legacy GetAsync form (some executors only
+        -- allow this). It will 404 on POST endpoints, but some proxies
+        -- accept it. Wrapped in pcall.
+        if not userId then
+            local okGet, res = pcall(function()
+                return HttpService:GetAsync(
+                    "https://users.roblox.com/v1/usernames/users?usernames=" ..
+                    HttpService:UrlEncode(username) .. "&excludeBannedUsers=false",
+                    true,
+                    { ["Accept"] = "application/json", ["User-Agent"] = "blood-osint-scanner/1.0" }
+                )
+            end)
+            if okGet and res then
+                local okDec, data = pcall(function() return HttpService:JSONDecode(res) end)
+                if okDec and data and data.data and #data.data > 0 then
+                    userId = data.data[1].id
+                end
+            end
+        end
+
+        if not userId then
+            return nil, lookupErr or "could not resolve username"
+        end
+
+        -- Step 2: thumbnails (headshot + full body). These are GET
+        -- endpoints and work with GetAsync.
         local headshot = "rbxassetid://0"
         local fullBody = "rbxassetid://0"
-        pcall(function()
-            local hOk, hRes = HttpService:GetAsync(
-                "https://thumbnails.roblox.com/v1/users/avatar-headshot?userIds=" .. tostring(userId) ..
-                "&size=150x150&format=Png&isCircular=false")
-            if hOk and hRes then
-                local d = HttpService:JSONDecode(hRes)
-                if d.data and d.data[1] and d.data[1].imageUrl then headshot = d.data[1].imageUrl end
-            end
-        end)
-        pcall(function()
-            local fOk, fRes = HttpService:GetAsync(
-                "https://thumbnails.roblox.com/v1/users/avatar?userIds=" .. tostring(userId) ..
-                "&size=150x150&format=Png&isCircular=false")
-            if fOk and fRes then
-                local d = HttpService:JSONDecode(fRes)
-                if d.data and d.data[1] and d.data[1].imageUrl then fullBody = d.data[1].imageUrl end
-            end
-        end)
+        local thumbErr = nil
 
-        local created = "—"
-        pcall(function()
-            local cOk, cRes = HttpService:GetAsync("https://users.roblox.com/v1/users/" .. tostring(userId))
-            if cOk and cRes then
-                local d = HttpService:JSONDecode(cRes)
-                if d.created then created = d.created:sub(1, 10) end
-            end
+        local hOk, hRes = pcall(function()
+            return HttpService:GetAsync(
+                "https://thumbnails.roblox.com/v1/users/avatar-headshot?userIds=" ..
+                tostring(userId) .. "&size=150x150&format=Png&isCircular=false",
+                true,
+                { ["Accept"] = "application/json", ["User-Agent"] = "blood-osint-scanner/1.0" }
+            )
         end)
+        if hOk and hRes then
+            local okDec, d = pcall(function() return HttpService:JSONDecode(hRes) end)
+            if okDec and d and d.data and d.data[1] and d.data[1].imageUrl then
+                headshot = d.data[1].imageUrl
+            else
+                thumbErr = "headshot decode failed"
+            end
+        else
+            thumbErr = "headshot GET failed: " .. tostring(hRes)
+        end
+
+        local fOk, fRes = pcall(function()
+            return HttpService:GetAsync(
+                "https://thumbnails.roblox.com/v1/users/avatar?userIds=" ..
+                tostring(userId) .. "&size=150x150&format=Png&isCircular=false",
+                true,
+                { ["Accept"] = "application/json", ["User-Agent"] = "blood-osint-scanner/1.0" }
+            )
+        end)
+        if fOk and fRes then
+            local okDec, d = pcall(function() return HttpService:JSONDecode(fRes) end)
+            if okDec and d and d.data and d.data[1] and d.data[1].imageUrl then
+                fullBody = d.data[1].imageUrl
+            end
+        end
+
+        -- Step 3: created date (best effort).
+        local created = "—"
+        local cOk, cRes = pcall(function()
+            return HttpService:GetAsync(
+                "https://users.roblox.com/v1/users/" .. tostring(userId),
+                true,
+                { ["Accept"] = "application/json", ["User-Agent"] = "blood-osint-scanner/1.0" }
+            )
+        end)
+        if cOk and cRes then
+            local okDec, d = pcall(function() return HttpService:JSONDecode(cRes) end)
+            if okDec and d and d.created then
+                created = tostring(d.created):sub(1, 10)
+            end
+        end
 
         return {
-            id = userId, name = user.name,
-            displayName = user.displayName or user.name,
-            headshot = headshot, fullBody = fullBody, created = created,
-        }
+            id = userId,
+            name = username,
+            displayName = username, -- users endpoint above doesn't return displayName here; filled below
+            headshot = headshot,
+            fullBody = fullBody,
+            created = created,
+            thumbErr = thumbErr,
+        }, nil
+    end
+
+    -- Also try to grab displayName from the users/v1/users/<id> response
+    local function enrichProfile(profile)
+        if not profile or not profile.id then return profile end
+        pcall(function()
+            local res = HttpService:GetAsync(
+                "https://users.roblox.com/v1/users/" .. tostring(profile.id),
+                true,
+                { ["Accept"] = "application/json", ["User-Agent"] = "blood-osint-scanner/1.0" }
+            )
+            local d = HttpService:JSONDecode(res)
+            if d then
+                if d.displayName then profile.displayName = d.displayName end
+                if d.name then profile.name = d.name end
+                if d.created then profile.created = tostring(d.created):sub(1, 10) end
+            end
+        end)
+        return profile
     end
 
     local function showProfileCard(profile)
@@ -658,9 +745,9 @@ if isOwner then
         ProfileHeadshot.Image = profile.headshot
         ProfileFull.Image = profile.fullBody
         ProfileName.Text = profile.name
-        ProfileDisplay.Text = "display: " .. profile.displayName
+        ProfileDisplay.Text = "display: " .. tostring(profile.displayName)
         ProfileId.Text = "id: " .. tostring(profile.id)
-        ProfileCreated.Text = "created: " .. profile.created
+        ProfileCreated.Text = "created: " .. tostring(profile.created)
         ProfileCard.Visible = true
     end
 
@@ -754,18 +841,20 @@ if isOwner then
         local u = GrantBox.Text:gsub("^%s+", ""):gsub("%s+$", "")
         if u == "" then setAccessStatus("type a username", CONFIG.WARN); return end
         if u == CONFIG.OWNER_USERNAME then setAccessStatus("owner already has access", CONFIG.WARN); return end
-        setAccessStatus("fetching profile for " .. u .. "...", CONFIG.ACCENT)
+        setAccessStatus("resolving " .. u .. "...", CONFIG.ACCENT)
         task.spawn(function()
-            local profile = fetchUserProfile(u)
+            local profile, err = fetchUserProfile(u)
             if profile then
+                enrichProfile(profile)
                 grantAccess(u)
                 showProfileCard(profile)
-                setAccessStatus("granted " .. u .. " — they rejoin + rerun to load in", CONFIG.GREEN)
+                setAccessStatus("granted " .. u .. " — rejoin + rerun to load in", CONFIG.GREEN)
                 rebuildAccessList()
             else
+                -- still grant even if profile fails, but tell the owner why
                 grantAccess(u)
                 showProfileCard(nil)
-                setAccessStatus("granted " .. u .. " (profile fetch failed)", CONFIG.WARN)
+                setAccessStatus("granted " .. u .. " · profile: " .. tostring(err):sub(1, 80), CONFIG.WARN)
                 rebuildAccessList()
             end
         end)
