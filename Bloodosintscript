@@ -1,20 +1,25 @@
 -- blood osint🩸 | owner-locked playerlist breach scanner
 -- LocalScript · StarterPlayerScripts or executor
--- Owner lock: only Roblox user "krampus_159" may run this script.
+-- Owner: krampus_159 only.
 --
--- Fix log:
---   · blood background now lives INSIDE Main (panel-contained, clipped)
---   · thread error fixed: all tweens/conns guarded, no orphaned loops
---   · owner is excluded from picker + scan targets
---   · scans multiple OSINT sources per username (HIBP, LeakCheck,
---     HaveIBeenPwned, EmailRep, breachdirectory, etc.) via GetAsync
---   · smooth: eased tweens, debounced drag, throttled drip spawner
+-- Nametag behavior:
+--   · Owner🩸 tag: renders on krampus_159's head for everyone running the script
+--   · 🩸Tester🩸 tag: renders ONLY after the granted player executes this
+--     script themselves. The owner's client watches for that signal and
+--     then builds the tag. Before execution — no tag, no visibility.
+--   · Signal: granted player sets an attribute on their own character
+--     ("BloodOsintTester" = true) when the script runs. Owner's client
+--     watches all characters for that attribute and draws the tag.
+--
+-- Everything else carries: access panel, :bring, compact UI, search bar,
+-- refresh button, multi-source scanner, blood bg inside panel.
 
 local Players = game:GetService("Players")
 local HttpService = game:GetService("HttpService")
 local UserInputService = game:GetService("UserInputService")
 local TweenService = game:GetService("TweenService")
 local RunService = game:GetService("RunService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local LocalPlayer = Players.LocalPlayer
 local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
@@ -23,7 +28,7 @@ local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
 local CONFIG = {
     OWNER_USERNAME = "krampus_159",
     KICK_MESSAGE = "only the owner can access this script because its not out yet",
-    SCAN_INTERVAL = 0.5,
+    SCAN_INTERVAL = 0.45,
     UI_NAME = "blood_osint_ui",
     ACCENT = Color3.fromRGB(224, 27, 36),
     ACCENT_DIM = Color3.fromRGB(139, 15, 22),
@@ -34,17 +39,74 @@ local CONFIG = {
     DIM = Color3.fromRGB(138, 112, 120),
     GREEN = Color3.fromRGB(63, 185, 80),
     WARN = Color3.fromRGB(210, 153, 34),
-    HIBP_API = "https://haveibeenpwned.com/api/v3/breachedaccount/",
-    HIBP_KEY = "", -- optional: paste HIBP API key for full coverage
+    HIBP_KEY = "",
 }
 
--- ─── OWNER GATE ────────────────────────────────────────────────
-if LocalPlayer.Name ~= CONFIG.OWNER_USERNAME then
-    pcall(function()
-        LocalPlayer:Kick(CONFIG.KICK_MESSAGE)
-    end)
-    return
+-- ─── ACCESS LIST ───────────────────────────────────────────────
+local AccessFolder = ReplicatedStorage:FindFirstChild("BloodOsintAccess")
+if not AccessFolder then
+    AccessFolder = Instance.new("Folder")
+    AccessFolder.Name = "BloodOsintAccess"
+    AccessFolder.Parent = ReplicatedStorage
 end
+
+local function getAccessList()
+    local list = {}
+    for _, v in ipairs(AccessFolder:GetChildren()) do
+        if v:IsA("StringValue") then list[v.Name] = true end
+    end
+    return list
+end
+
+local function grantAccess(username)
+    if AccessFolder:FindFirstChild(username) then return end
+    local v = Instance.new("StringValue")
+    v.Name = username
+    v.Value = "granted"
+    v.Parent = AccessFolder
+end
+
+local function revokeAccess(username)
+    local v = AccessFolder:FindFirstChild(username)
+    if v then v:Destroy() end
+end
+
+local function hasAccess(username)
+    return AccessFolder:FindFirstChild(username) ~= nil
+end
+
+-- ─── OWNER GATE ────────────────────────────────────────────────
+local isOwner = (LocalPlayer.Name == CONFIG.OWNER_USERNAME)
+if not isOwner then
+    if not hasAccess(LocalPlayer.Name) then
+        pcall(function()
+            LocalPlayer:Kick(CONFIG.KICK_MESSAGE)
+        end)
+        return
+    end
+end
+
+-- ─── EXECUTION SIGNAL (granted players announce themselves) ────
+-- When a granted player runs this script, mark their character with
+-- an attribute. The owner's client watches for this attribute and
+-- only then builds the 🩸Tester🩸 tag. Before execution: no marker,
+-- no tag — the owner sees nothing.
+local function markTesterExecuted(character)
+    if not character then return end
+    if not isOwner and hasAccess(LocalPlayer.Name) then
+        pcall(function()
+            character:SetAttribute("BloodOsintTester", true)
+        end)
+    end
+end
+
+if LocalPlayer.Character then
+    markTesterExecuted(LocalPlayer.Character)
+end
+LocalPlayer.CharacterAdded:Connect(function(char)
+    task.wait(0.2)
+    markTesterExecuted(char)
+end)
 
 -- ─── CLEANUP OLD UI ────────────────────────────────────────────
 local old = PlayerGui:FindFirstChild(CONFIG.UI_NAME)
@@ -58,13 +120,136 @@ ScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 ScreenGui.IgnoreGuiInset = true
 ScreenGui.Parent = PlayerGui
 
+-- ─── NAMETAGS ──────────────────────────────────────────────────
+-- Owner🩸 : drawn on krampus_159's head by every client running the script.
+-- 🩸Tester🩸 : drawn only when the granted player's character carries the
+--   BloodOsintTester attribute (set when they execute the script).
+--   Owner's client watches every character for that attribute.
+
+local function buildTag(character, text, color)
+    if not character then return end
+    local head = character:FindFirstChild("Head")
+    if not head then return end
+    if head:FindFirstChild("BloodRoleTag") then
+        head.BloodRoleTag:Destroy()
+    end
+    local billboard = Instance.new("BillboardGui")
+    billboard.Name = "BloodRoleTag"
+    billboard.Size = UDim2.new(0, 150, 0, 36)
+    billboard.StudsOffset = Vector3.new(0, 2.6, 0)
+    billboard.AlwaysOnTop = true
+    billboard.MaxDistance = 120
+    billboard.Parent = head
+
+    local label = Instance.new("TextLabel")
+    label.Size = UDim2.new(1, 0, 1, 0)
+    label.BackgroundTransparency = 1
+    label.Text = text
+    label.TextColor3 = color
+    label.Font = Enum.Font.GothamBold
+    label.TextSize = 16
+    label.TextStrokeTransparency = 0.2
+    label.TextStrokeColor3 = Color3.fromRGB(40, 0, 0)
+    label.Parent = billboard
+
+    task.spawn(function()
+        while billboard.Parent do
+            pcall(function()
+                TweenService:Create(label,
+                    TweenInfo.new(1.5, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut),
+                    { TextColor3 = Color3.fromRGB(
+                        math.min(255, color.R * 255 + 40),
+                        math.min(255, color.G * 255 + 40),
+                        math.min(255, color.B * 255 + 40)
+                    ) }):Play()
+            end)
+            task.wait(1.5)
+            if not billboard.Parent then break end
+            pcall(function()
+                TweenService:Create(label,
+                    TweenInfo.new(1.5, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut),
+                    { TextColor3 = color }):Play()
+            end)
+            task.wait(1.5)
+        end
+    end)
+end
+
+local function removeTag(character)
+    if not character then return end
+    local head = character:FindFirstChild("Head")
+    if head and head:FindFirstChild("BloodRoleTag") then
+        head.BloodRoleTag:Destroy()
+    end
+end
+
+local function refreshTagForPlayer(plr)
+    if not plr or not plr.Character then return end
+    if plr.Name == CONFIG.OWNER_USERNAME then
+        buildTag(plr.Character, "Owner🩸", Color3.fromRGB(255, 60, 60))
+    elseif hasAccess(plr.Name) and plr.Character:GetAttribute("BloodOsintTester") == true then
+        -- granted AND has executed the script -> show tester tag
+        buildTag(plr.Character, "🩸Tester🩸", Color3.fromRGB(255, 140, 60))
+    else
+        -- granted but hasn't executed yet, or not granted -> no tag
+        removeTag(plr.Character)
+    end
+end
+
+local function refreshAllTags()
+    for _, plr in ipairs(Players:GetPlayers()) do
+        refreshTagForPlayer(plr)
+    end
+end
+
+refreshAllTags()
+
+-- watch each player's character + attribute changes
+local function watchPlayer(plr)
+    plr.CharacterAdded:Connect(function(char)
+        task.wait(0.3)
+        refreshTagForPlayer(plr)
+        -- watch the attribute that signals script execution
+        char:GetAttributeChangedSignal("BloodOsintTester"):Connect(function()
+            refreshTagForPlayer(plr)
+        end)
+    end)
+    if plr.Character then
+        local char = plr.Character
+        char:GetAttributeChangedSignal("BloodOsintTester"):Connect(function()
+            refreshTagForPlayer(plr)
+        end)
+    end
+end
+
+for _, plr in ipairs(Players:GetPlayers()) do
+    watchPlayer(plr)
+end
+
+Players.PlayerAdded:Connect(function(plr)
+    watchPlayer(plr)
+    task.wait(0.5)
+    refreshTagForPlayer(plr)
+end)
+
+-- access list changes: granted users who already executed get tags,
+-- revoked users lose tags
+AccessFolder.ChildAdded:Connect(function()
+    task.wait(0.1)
+    refreshAllTags()
+end)
+AccessFolder.ChildRemoved:Connect(function()
+    task.wait(0.1)
+    refreshAllTags()
+end)
+
 -- ─── MAIN PANEL ────────────────────────────────────────────────
 local Main = Instance.new("Frame")
 Main.Name = "Main"
-Main.Size = UDim2.new(0, 560, 0, 660)
-Main.Position = UDim2.new(0.5, -280, 0.5, -330)
+Main.Size = UDim2.new(0, 460, 0, 560)
+Main.Position = UDim2.new(0.5, -230, 0.5, -280)
 Main.BackgroundColor3 = CONFIG.SURFACE
-Main.BackgroundTransparency = 0.06
+Main.BackgroundTransparency = 0.04
 Main.BorderSizePixel = 0
 Main.Visible = false
 Main.ZIndex = 10
@@ -72,68 +257,67 @@ Main.ClipsDescendants = true
 Main.Parent = ScreenGui
 
 local mainCorner = Instance.new("UICorner")
-mainCorner.CornerRadius = UDim.new(0, 12)
+mainCorner.CornerRadius = UDim.new(0, 10)
 mainCorner.Parent = Main
 
 local mainStroke = Instance.new("UIStroke")
 mainStroke.Color = CONFIG.BORDER
 mainStroke.Thickness = 1
-mainStroke.Transparency = 0.2
+mainStroke.Transparency = 0.15
 mainStroke.Parent = Main
 
--- ─── BLOOD BACKGROUND (INSIDE PANEL, CLIPPED) ──────────────────
+-- ─── BLOOD BACKGROUND (inside panel) ───────────────────────────
 local BloodBG = Instance.new("Frame")
 BloodBG.Name = "BloodBG"
 BloodBG.Size = UDim2.new(1, 0, 1, 0)
 BloodBG.BackgroundColor3 = CONFIG.BG
-BloodBG.BackgroundTransparency = 0.15
+BloodBG.BackgroundTransparency = 0.2
 BloodBG.BorderSizePixel = 0
 BloodBG.ZIndex = 1
 BloodBG.ClipsDescendants = true
 BloodBG.Parent = Main
 
 local glow1 = Instance.new("Frame")
-glow1.Size = UDim2.new(0.6, 0, 0.4, 0)
-glow1.Position = UDim2.new(0, 0, 0, 0)
+glow1.Size = UDim2.new(0, 200, 0, 160)
+glow1.Position = UDim2.new(0, -20, 0, -30)
 glow1.BackgroundColor3 = CONFIG.ACCENT_DIM
-glow1.BackgroundTransparency = 0.72
+glow1.BackgroundTransparency = 0.74
 glow1.BorderSizePixel = 0
 glow1.ZIndex = 2
 glow1.Parent = BloodBG
 
 local glow2 = Instance.new("Frame")
-glow2.Size = UDim2.new(0.6, 0, 0.4, 0)
-glow2.Position = UDim2.new(0.4, 0, 0, 0)
+glow2.Size = UDim2.new(0, 170, 0, 190)
+glow2.Position = UDim2.new(1, -160, 0, 60)
 glow2.BackgroundColor3 = CONFIG.ACCENT
-glow2.BackgroundTransparency = 0.82
+glow2.BackgroundTransparency = 0.86
 glow2.BorderSizePixel = 0
 glow2.ZIndex = 2
 glow2.Parent = BloodBG
 
 local pool = Instance.new("Frame")
 pool.Name = "BloodPool"
-pool.Size = UDim2.new(1, 0, 0, 64)
-pool.Position = UDim2.new(0, 0, 1, -64)
+pool.Size = UDim2.new(1, 0, 0, 46)
+pool.Position = UDim2.new(0, 0, 1, -46)
 pool.BackgroundColor3 = CONFIG.ACCENT_DIM
-pool.BackgroundTransparency = 0.5
+pool.BackgroundTransparency = 0.55
 pool.BorderSizePixel = 0
 pool.ZIndex = 3
 pool.Parent = BloodBG
 
--- ─── DRIP SPAWNER (throttled, guarded) ─────────────────────────
 local drips = {}
-local MAX_DRIPS = 18
+local MAX_DRIPS = 12
 
 local function spawnDrip()
     if #drips >= MAX_DRIPS then return end
-    local ok, err = pcall(function()
+    pcall(function()
         local drip = Instance.new("Frame")
         drip.Name = "Drip"
-        local w = math.random(3, 6)
+        local w = math.random(2, 5)
         drip.Size = UDim2.new(0, w, 0, 0)
-        drip.Position = UDim2.new(math.random() * 0.96, 0, 0, 0)
+        drip.Position = UDim2.new(math.random() * 0.94, 0, 0, math.random(-4, 4))
         drip.BackgroundColor3 = CONFIG.ACCENT
-        drip.BackgroundTransparency = 0.18
+        drip.BackgroundTransparency = 0.22
         drip.BorderSizePixel = 0
         drip.ZIndex = 4
         drip.Parent = BloodBG
@@ -151,14 +335,13 @@ local function spawnDrip()
         dc.CornerRadius = UDim.new(1, 0)
         dc.Parent = drop
 
-        local targetH = math.random(60, 220)
-        local dur = math.random(70, 150) / 10
+        local targetH = math.random(50, 180)
+        local dur = math.random(80, 160) / 10
         local tween = TweenService:Create(drip,
             TweenInfo.new(dur, Enum.EasingStyle.Linear),
             { Size = UDim2.new(0, w, 0, targetH) })
 
         table.insert(drips, drip)
-
         tween.Completed:Connect(function()
             if drip and drip.Parent then drip:Destroy() end
             for i, d in ipairs(drips) do
@@ -167,49 +350,45 @@ local function spawnDrip()
         end)
         tween:Play()
     end)
-    if not ok then warn("[blood osint] drip error: " .. tostring(err)) end
 end
 
 local dripAccum = 0
-local dripConn
-dripConn = RunService.Heartbeat:Connect(function(dt)
+RunService.Heartbeat:Connect(function(dt)
     if not Main or not Main.Parent then return end
     dripAccum = dripAccum + dt
-    if dripAccum >= 0.35 then
+    if dripAccum >= 0.42 then
         dripAccum = 0
         spawnDrip()
     end
 end)
+for _ = 1, 5 do spawnDrip() end
 
--- seed a few drips so panel isn't empty on open
-for _ = 1, 8 do spawnDrip() end
-
--- ─── HEADER (DRAG BAR) ─────────────────────────────────────────
+-- ─── HEADER ────────────────────────────────────────────────────
 local Header = Instance.new("Frame")
 Header.Name = "Header"
-Header.Size = UDim2.new(1, 0, 0, 48)
+Header.Size = UDim2.new(1, 0, 0, 40)
 Header.BackgroundColor3 = CONFIG.BG
-Header.BackgroundTransparency = 0.25
+Header.BackgroundTransparency = 0.3
 Header.BorderSizePixel = 0
 Header.ZIndex = 11
 Header.Parent = Main
 
 local headCorner = Instance.new("UICorner")
-headCorner.CornerRadius = UDim.new(0, 12)
+headCorner.CornerRadius = UDim.new(0, 10)
 headCorner.Parent = Header
 
 local headFix = Instance.new("Frame")
 headFix.Size = UDim2.new(1, 0, 0.5, 0)
 headFix.Position = UDim2.new(0, 0, 0.5, 0)
 headFix.BackgroundColor3 = CONFIG.BG
-headFix.BackgroundTransparency = 0.25
+headFix.BackgroundTransparency = 0.3
 headFix.BorderSizePixel = 0
 headFix.ZIndex = 11
 headFix.Parent = Header
 
 local brandDot = Instance.new("Frame")
-brandDot.Size = UDim2.new(0, 14, 0, 14)
-brandDot.Position = UDim2.new(0, 16, 0.5, -7)
+brandDot.Size = UDim2.new(0, 11, 0, 11)
+brandDot.Position = UDim2.new(0, 13, 0.5, -5)
 brandDot.BackgroundColor3 = CONFIG.ACCENT
 brandDot.BorderSizePixel = 0
 brandDot.ZIndex = 12
@@ -220,26 +399,26 @@ dotCorner.Parent = brandDot
 
 local Title = Instance.new("TextLabel")
 Title.Name = "Title"
-Title.Size = UDim2.new(1, -80, 1, 0)
-Title.Position = UDim2.new(0, 38, 0, 0)
+Title.Size = UDim2.new(1, -70, 1, 0)
+Title.Position = UDim2.new(0, 32, 0, 0)
 Title.BackgroundTransparency = 1
 Title.Text = "blood osint🩸"
 Title.TextColor3 = CONFIG.TEXT
 Title.TextXAlignment = Enum.TextXAlignment.Left
 Title.Font = Enum.Font.GothamBold
-Title.TextSize = 16
+Title.TextSize = 14
 Title.ZIndex = 12
 Title.Parent = Header
 
 local CloseBtn = Instance.new("TextButton")
 CloseBtn.Name = "Close"
-CloseBtn.Size = UDim2.new(0, 32, 0, 32)
-CloseBtn.Position = UDim2.new(1, -42, 0.5, -16)
+CloseBtn.Size = UDim2.new(0, 26, 0, 26)
+CloseBtn.Position = UDim2.new(1, -34, 0.5, -13)
 CloseBtn.BackgroundColor3 = CONFIG.BG
-CloseBtn.BackgroundTransparency = 0.3
+CloseBtn.BackgroundTransparency = 0.35
 CloseBtn.Text = "×"
 CloseBtn.TextColor3 = CONFIG.DIM
-CloseBtn.TextSize = 22
+CloseBtn.TextSize = 18
 CloseBtn.Font = Enum.Font.GothamBold
 CloseBtn.ZIndex = 12
 CloseBtn.Parent = Header
@@ -247,7 +426,7 @@ local closeCorner = Instance.new("UICorner")
 closeCorner.CornerRadius = UDim.new(0, 6)
 closeCorner.Parent = CloseBtn
 
--- ─── SMOOTH DRAG (debounced, eased) ────────────────────────────
+-- ─── DRAG ──────────────────────────────────────────────────────
 local dragging = false
 local dragStart, startPos
 
@@ -279,24 +458,110 @@ end)
 -- ─── CONTENT ───────────────────────────────────────────────────
 local Content = Instance.new("Frame")
 Content.Name = "Content"
-Content.Size = UDim2.new(1, -24, 1, -64)
-Content.Position = UDim2.new(0, 12, 0, 56)
+Content.Size = UDim2.new(1, -20, 1, -52)
+Content.Position = UDim2.new(0, 10, 0, 46)
 Content.BackgroundTransparency = 1
 Content.ZIndex = 11
 Content.Parent = Main
 
--- ─── PICKER PANEL ──────────────────────────────────────────────
+-- ─── TABS ──────────────────────────────────────────────────────
+local TabBar = Instance.new("Frame")
+TabBar.Size = UDim2.new(1, 0, 0, 24)
+TabBar.Position = UDim2.new(0, 0, 0, 0)
+TabBar.BackgroundTransparency = 1
+TabBar.ZIndex = 12
+TabBar.Parent = Content
+
+local function makeTab(text, xOffset)
+    local btn = Instance.new("TextButton")
+    btn.Size = UDim2.new(0, 110, 0, 22)
+    btn.Position = UDim2.new(0, xOffset, 0, 1)
+    btn.BackgroundColor3 = CONFIG.BG
+    btn.BackgroundTransparency = 0.4
+    btn.Text = text
+    btn.TextColor3 = CONFIG.DIM
+    btn.Font = Enum.Font.GothamBold
+    btn.TextSize = 10
+    btn.ZIndex = 13
+    btn.Parent = TabBar
+    local c = Instance.new("UICorner")
+    c.CornerRadius = UDim.new(0, 5)
+    c.Parent = btn
+    return btn
+end
+
+local ScanTab = makeTab("SCANNER", 0)
+local AccessTab = makeTab("ACCESS", 118)
+
+-- ─── SCANNER PAGE ──────────────────────────────────────────────
+local ScannerPage = Instance.new("Frame")
+ScannerPage.Name = "ScannerPage"
+ScannerPage.Size = UDim2.new(1, 0, 1, -30)
+ScannerPage.Position = UDim2.new(0, 0, 0, 30)
+ScannerPage.BackgroundTransparency = 1
+ScannerPage.ZIndex = 11
+ScannerPage.Parent = Content
+
+local SearchFrame = Instance.new("Frame")
+SearchFrame.Name = "SearchFrame"
+SearchFrame.Size = UDim2.new(1, 0, 0, 28)
+SearchFrame.Position = UDim2.new(0, 0, 0, 0)
+SearchFrame.BackgroundColor3 = CONFIG.BG
+SearchFrame.BackgroundTransparency = 0.25
+SearchFrame.BorderSizePixel = 0
+SearchFrame.ZIndex = 12
+SearchFrame.Parent = ScannerPage
+local searchCorner = Instance.new("UICorner")
+searchCorner.CornerRadius = UDim.new(0, 6)
+searchCorner.Parent = SearchFrame
+local searchStroke = Instance.new("UIStroke")
+searchStroke.Color = CONFIG.BORDER
+searchStroke.Thickness = 1
+searchStroke.Transparency = 0.3
+searchStroke.Parent = SearchFrame
+
+local SearchBox = Instance.new("TextBox")
+SearchBox.Name = "SearchBox"
+SearchBox.Size = UDim2.new(1, -72, 1, 0)
+SearchBox.Position = UDim2.new(0, 10, 0, 0)
+SearchBox.BackgroundTransparency = 1
+SearchBox.Text = ""
+SearchBox.PlaceholderText = "search username or email..."
+SearchBox.PlaceholderColor3 = CONFIG.DIM
+SearchBox.TextColor3 = CONFIG.TEXT
+SearchBox.Font = Enum.Font.Code
+SearchBox.TextSize = 12
+SearchBox.TextXAlignment = Enum.TextXAlignment.Left
+SearchBox.ClearTextOnFocus = false
+SearchBox.ZIndex = 13
+SearchBox.Parent = SearchFrame
+
+local SearchBtn = Instance.new("TextButton")
+SearchBtn.Name = "SearchBtn"
+SearchBtn.Size = UDim2.new(0, 54, 0, 20)
+SearchBtn.Position = UDim2.new(1, -62, 0.5, -10)
+SearchBtn.BackgroundColor3 = CONFIG.ACCENT_DIM
+SearchBtn.Text = "SCAN"
+SearchBtn.TextColor3 = CONFIG.TEXT
+SearchBtn.Font = Enum.Font.GothamBold
+SearchBtn.TextSize = 10
+SearchBtn.ZIndex = 13
+SearchBtn.Parent = SearchFrame
+local sbCorner = Instance.new("UICorner")
+sbCorner.CornerRadius = UDim.new(0, 5)
+sbCorner.Parent = SearchBtn
+
 local Picker = Instance.new("Frame")
 Picker.Name = "Picker"
-Picker.Size = UDim2.new(1, 0, 0, 190)
-Picker.Position = UDim2.new(0, 0, 0, 0)
+Picker.Size = UDim2.new(1, 0, 0, 132)
+Picker.Position = UDim2.new(0, 0, 0, 36)
 Picker.BackgroundColor3 = CONFIG.BG
 Picker.BackgroundTransparency = 0.35
 Picker.BorderSizePixel = 0
 Picker.ZIndex = 12
-Picker.Parent = Content
+Picker.Parent = ScannerPage
 local pickerCorner = Instance.new("UICorner")
-pickerCorner.CornerRadius = UDim.new(0, 8)
+pickerCorner.CornerRadius = UDim.new(0, 6)
 pickerCorner.Parent = Picker
 local pickerStroke = Instance.new("UIStroke")
 pickerStroke.Color = CONFIG.BORDER
@@ -305,26 +570,42 @@ pickerStroke.Transparency = 0.3
 pickerStroke.Parent = Picker
 
 local PickerTitle = Instance.new("TextLabel")
-PickerTitle.Size = UDim2.new(1, -24, 0, 20)
-PickerTitle.Position = UDim2.new(0, 12, 0, 6)
+PickerTitle.Size = UDim2.new(1, -120, 0, 18)
+PickerTitle.Position = UDim2.new(0, 10, 0, 5)
 PickerTitle.BackgroundTransparency = 1
-PickerTitle.Text = "SELECT TARGETS"
+PickerTitle.Text = "TARGETS"
 PickerTitle.TextColor3 = CONFIG.DIM
 PickerTitle.Font = Enum.Font.GothamBold
-PickerTitle.TextSize = 11
+PickerTitle.TextSize = 10
 PickerTitle.TextXAlignment = Enum.TextXAlignment.Left
 PickerTitle.ZIndex = 13
 PickerTitle.Parent = Picker
 
+local RefreshBtn = Instance.new("TextButton")
+RefreshBtn.Name = "RefreshBtn"
+RefreshBtn.Size = UDim2.new(0, 52, 0, 16)
+RefreshBtn.Position = UDim2.new(1, -114, 0, 6)
+RefreshBtn.BackgroundColor3 = CONFIG.ACCENT_DIM
+RefreshBtn.BackgroundTransparency = 0.55
+RefreshBtn.Text = "REFRESH"
+RefreshBtn.TextColor3 = CONFIG.TEXT
+RefreshBtn.Font = Enum.Font.Code
+RefreshBtn.TextSize = 9
+RefreshBtn.ZIndex = 13
+RefreshBtn.Parent = Picker
+local rfCorner = Instance.new("UICorner")
+rfCorner.CornerRadius = UDim.new(0, 4)
+rfCorner.Parent = RefreshBtn
+
 local SelectAllBtn = Instance.new("TextButton")
-SelectAllBtn.Size = UDim2.new(0, 70, 0, 18)
-SelectAllBtn.Position = UDim2.new(1, -82, 0, 7)
+SelectAllBtn.Size = UDim2.new(0, 52, 0, 16)
+SelectAllBtn.Position = UDim2.new(1, -58, 0, 6)
 SelectAllBtn.BackgroundColor3 = CONFIG.ACCENT_DIM
-SelectAllBtn.BackgroundTransparency = 0.5
+SelectAllBtn.BackgroundTransparency = 0.55
 SelectAllBtn.Text = "ALL"
 SelectAllBtn.TextColor3 = CONFIG.TEXT
 SelectAllBtn.Font = Enum.Font.Code
-SelectAllBtn.TextSize = 10
+SelectAllBtn.TextSize = 9
 SelectAllBtn.ZIndex = 13
 SelectAllBtn.Parent = Picker
 local saCorner = Instance.new("UICorner")
@@ -333,11 +614,11 @@ saCorner.Parent = SelectAllBtn
 
 local PickerScroll = Instance.new("ScrollingFrame")
 PickerScroll.Name = "PickerScroll"
-PickerScroll.Size = UDim2.new(1, -12, 1, -34)
-PickerScroll.Position = UDim2.new(0, 6, 0, 28)
+PickerScroll.Size = UDim2.new(1, -8, 1, -28)
+PickerScroll.Position = UDim2.new(0, 4, 0, 24)
 PickerScroll.BackgroundTransparency = 1
 PickerScroll.BorderSizePixel = 0
-PickerScroll.ScrollBarThickness = 4
+PickerScroll.ScrollBarThickness = 3
 PickerScroll.ScrollBarImageColor3 = CONFIG.ACCENT_DIM
 PickerScroll.CanvasSize = UDim2.new(0, 0, 0, 0)
 PickerScroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
@@ -345,31 +626,30 @@ PickerScroll.ZIndex = 13
 PickerScroll.Parent = Picker
 
 local PickerLayout = Instance.new("UIListLayout")
-PickerLayout.Padding = UDim.new(0, 6)
+PickerLayout.Padding = UDim.new(0, 4)
 PickerLayout.SortOrder = Enum.SortOrder.LayoutOrder
 PickerLayout.Parent = PickerScroll
 
--- ─── ACTION ROW ────────────────────────────────────────────────
 local ActionRow = Instance.new("Frame")
-ActionRow.Size = UDim2.new(1, 0, 0, 42)
-ActionRow.Position = UDim2.new(0, 0, 0, 200)
+ActionRow.Size = UDim2.new(1, 0, 0, 30)
+ActionRow.Position = UDim2.new(0, 0, 0, 174)
 ActionRow.BackgroundTransparency = 1
 ActionRow.ZIndex = 11
-ActionRow.Parent = Content
+ActionRow.Parent = ScannerPage
 
 local ScanBtn = Instance.new("TextButton")
 ScanBtn.Name = "ScanBtn"
-ScanBtn.Size = UDim2.new(0, 250, 0, 40)
+ScanBtn.Size = UDim2.new(0, 160, 0, 28)
 ScanBtn.Position = UDim2.new(0, 0, 0, 0)
 ScanBtn.BackgroundColor3 = CONFIG.ACCENT_DIM
 ScanBtn.Text = "SCAN SELECTED"
 ScanBtn.TextColor3 = CONFIG.TEXT
 ScanBtn.Font = Enum.Font.GothamBold
-ScanBtn.TextSize = 13
+ScanBtn.TextSize = 11
 ScanBtn.ZIndex = 12
 ScanBtn.Parent = ActionRow
 local scanCorner = Instance.new("UICorner")
-scanCorner.CornerRadius = UDim.new(0, 8)
+scanCorner.CornerRadius = UDim.new(0, 6)
 scanCorner.Parent = ScanBtn
 local scanStroke = Instance.new("UIStroke")
 scanStroke.Color = CONFIG.ACCENT
@@ -378,40 +658,195 @@ scanStroke.Parent = ScanBtn
 
 local Status = Instance.new("TextLabel")
 Status.Name = "Status"
-Status.Size = UDim2.new(1, -260, 0, 40)
-Status.Position = UDim2.new(0, 260, 0, 0)
+Status.Size = UDim2.new(1, -170, 0, 28)
+Status.Position = UDim2.new(0, 170, 0, 0)
 Status.BackgroundTransparency = 1
-Status.Text = "idle · pick targets above"
+Status.Text = "idle"
 Status.TextColor3 = CONFIG.DIM
 Status.Font = Enum.Font.Code
-Status.TextSize = 11
+Status.TextSize = 10
 Status.TextXAlignment = Enum.TextXAlignment.Left
 Status.TextWrapped = true
 Status.ZIndex = 12
 Status.Parent = ActionRow
 
--- ─── RESULTS SCROLL ────────────────────────────────────────────
 local Scroll = Instance.new("ScrollingFrame")
 Scroll.Name = "Results"
-Scroll.Size = UDim2.new(1, 0, 1, -254)
-Scroll.Position = UDim2.new(0, 0, 0, 250)
+Scroll.Size = UDim2.new(1, 0, 1, -212)
+Scroll.Position = UDim2.new(0, 0, 0, 212)
 Scroll.BackgroundColor3 = CONFIG.BG
 Scroll.BackgroundTransparency = 0.35
 Scroll.BorderSizePixel = 0
-Scroll.ScrollBarThickness = 6
+Scroll.ScrollBarThickness = 4
 Scroll.ScrollBarImageColor3 = CONFIG.ACCENT_DIM
 Scroll.CanvasSize = UDim2.new(0, 0, 0, 0)
 Scroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
 Scroll.ZIndex = 11
-Scroll.Parent = Content
+Scroll.Parent = ScannerPage
 local scrollCorner = Instance.new("UICorner")
-scrollCorner.CornerRadius = UDim.new(0, 8)
+scrollCorner.CornerRadius = UDim.new(0, 6)
 scrollCorner.Parent = Scroll
 
 local ListLayout = Instance.new("UIListLayout")
-ListLayout.Padding = UDim.new(0, 8)
+ListLayout.Padding = UDim.new(0, 6)
 ListLayout.SortOrder = Enum.SortOrder.LayoutOrder
 ListLayout.Parent = Scroll
+
+-- ─── ACCESS PAGE ───────────────────────────────────────────────
+local AccessPage = Instance.new("Frame")
+AccessPage.Name = "AccessPage"
+AccessPage.Size = UDim2.new(1, 0, 1, -30)
+AccessPage.Position = UDim2.new(0, 0, 0, 30)
+AccessPage.BackgroundTransparency = 1
+AccessPage.Visible = false
+AccessPage.ZIndex = 11
+AccessPage.Parent = Content
+
+local AccessTitle = Instance.new("TextLabel")
+AccessTitle.Size = UDim2.new(1, 0, 0, 20)
+AccessTitle.Position = UDim2.new(0, 0, 0, 0)
+AccessTitle.BackgroundTransparency = 1
+AccessTitle.Text = "GRANT ACCESS — type a Roblox username"
+AccessTitle.TextColor3 = CONFIG.DIM
+AccessTitle.Font = Enum.Font.GothamBold
+AccessTitle.TextSize = 10
+AccessTitle.TextXAlignment = Enum.TextXAlignment.Left
+AccessTitle.ZIndex = 12
+AccessTitle.Parent = AccessPage
+
+local GrantFrame = Instance.new("Frame")
+GrantFrame.Size = UDim2.new(1, 0, 0, 28)
+GrantFrame.Position = UDim2.new(0, 0, 0, 24)
+GrantFrame.BackgroundColor3 = CONFIG.BG
+GrantFrame.BackgroundTransparency = 0.25
+GrantFrame.BorderSizePixel = 0
+GrantFrame.ZIndex = 12
+GrantFrame.Parent = AccessPage
+local gfCorner = Instance.new("UICorner")
+gfCorner.CornerRadius = UDim.new(0, 6)
+gfCorner.Parent = GrantFrame
+local gfStroke = Instance.new("UIStroke")
+gfStroke.Color = CONFIG.BORDER
+gfStroke.Thickness = 1
+gfStroke.Transparency = 0.3
+gfStroke.Parent = GrantFrame
+
+local GrantBox = Instance.new("TextBox")
+GrantBox.Size = UDim2.new(1, -132, 1, 0)
+GrantBox.Position = UDim2.new(0, 10, 0, 0)
+GrantBox.BackgroundTransparency = 1
+GrantBox.Text = ""
+GrantBox.PlaceholderText = "username..."
+GrantBox.PlaceholderColor3 = CONFIG.DIM
+GrantBox.TextColor3 = CONFIG.TEXT
+GrantBox.Font = Enum.Font.Code
+GrantBox.TextSize = 12
+GrantBox.TextXAlignment = Enum.TextXAlignment.Left
+GrantBox.ClearTextOnFocus = false
+GrantBox.ZIndex = 13
+GrantBox.Parent = GrantFrame
+
+local GrantBtn = Instance.new("TextButton")
+GrantBtn.Size = UDim2.new(0, 54, 0, 20)
+GrantBtn.Position = UDim2.new(1, -120, 0.5, -10)
+GrantBtn.BackgroundColor3 = CONFIG.GREEN
+GrantBtn.BackgroundTransparency = 0.7
+GrantBtn.Text = "GRANT"
+GrantBtn.TextColor3 = CONFIG.GREEN
+GrantBtn.Font = Enum.Font.GothamBold
+GrantBtn.TextSize = 10
+GrantBtn.ZIndex = 13
+GrantBtn.Parent = GrantFrame
+local gbCorner = Instance.new("UICorner")
+gbCorner.CornerRadius = UDim.new(0, 5)
+gbCorner.Parent = GrantBtn
+
+local RevokeBtn = Instance.new("TextButton")
+RevokeBtn.Size = UDim2.new(0, 54, 0, 20)
+RevokeBtn.Position = UDim2.new(1, -62, 0.5, -10)
+RevokeBtn.BackgroundColor3 = CONFIG.ACCENT_DIM
+RevokeBtn.BackgroundTransparency = 0.5
+RevokeBtn.Text = "REVOKE"
+RevokeBtn.TextColor3 = CONFIG.ACCENT
+RevokeBtn.Font = Enum.Font.GothamBold
+RevokeBtn.TextSize = 10
+RevokeBtn.ZIndex = 13
+RevokeBtn.Parent = GrantFrame
+local rbCorner = Instance.new("UICorner")
+rbCorner.CornerRadius = UDim.new(0, 5)
+rbCorner.Parent = RevokeBtn
+
+local AccessListTitle = Instance.new("TextLabel")
+AccessListTitle.Size = UDim2.new(1, 0, 0, 18)
+AccessListTitle.Position = UDim2.new(0, 0, 0, 62)
+AccessListTitle.BackgroundTransparency = 1
+AccessListTitle.Text = "USERS WITH ACCESS"
+AccessListTitle.TextColor3 = CONFIG.DIM
+AccessListTitle.Font = Enum.Font.GothamBold
+AccessListTitle.TextSize = 10
+AccessListTitle.TextXAlignment = Enum.TextXAlignment.Left
+AccessListTitle.ZIndex = 12
+AccessListTitle.Parent = AccessPage
+
+local AccessScroll = Instance.new("ScrollingFrame")
+AccessScroll.Size = UDim2.new(1, 0, 1, -92)
+AccessScroll.Position = UDim2.new(0, 0, 0, 86)
+AccessScroll.BackgroundColor3 = CONFIG.BG
+AccessScroll.BackgroundTransparency = 0.35
+AccessScroll.BorderSizePixel = 0
+AccessScroll.ScrollBarThickness = 4
+AccessScroll.ScrollBarImageColor3 = CONFIG.ACCENT_DIM
+AccessScroll.CanvasSize = UDim2.new(0, 0, 0, 0)
+AccessScroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
+AccessScroll.ZIndex = 11
+AccessScroll.Parent = AccessPage
+local asCorner = Instance.new("UICorner")
+asCorner.CornerRadius = UDim.new(0, 6)
+asCorner.Parent = AccessScroll
+
+local AccessLayout = Instance.new("UIListLayout")
+AccessLayout.Padding = UDim.new(0, 6)
+AccessLayout.SortOrder = Enum.SortOrder.LayoutOrder
+AccessLayout.Parent = AccessScroll
+
+local AccessStatus = Instance.new("TextLabel")
+AccessStatus.Size = UDim2.new(1, 0, 0, 18)
+AccessStatus.Position = UDim2.new(0, 0, 1, -18)
+AccessStatus.BackgroundTransparency = 1
+AccessStatus.Text = ""
+AccessStatus.TextColor3 = CONFIG.DIM
+AccessStatus.Font = Enum.Font.Code
+AccessStatus.TextSize = 10
+AccessStatus.TextXAlignment = Enum.TextXAlignment.Left
+AccessStatus.ZIndex = 12
+AccessStatus.Parent = AccessPage
+
+-- ─── TAB SWITCHING ─────────────────────────────────────────────
+local function setTabActive(active)
+    if active == "scanner" then
+        ScanTab.BackgroundColor3 = CONFIG.ACCENT_DIM
+        ScanTab.BackgroundTransparency = 0.2
+        ScanTab.TextColor3 = CONFIG.TEXT
+        AccessTab.BackgroundColor3 = CONFIG.BG
+        AccessTab.BackgroundTransparency = 0.4
+        AccessTab.TextColor3 = CONFIG.DIM
+        ScannerPage.Visible = true
+        AccessPage.Visible = false
+    else
+        AccessTab.BackgroundColor3 = CONFIG.ACCENT_DIM
+        AccessTab.BackgroundTransparency = 0.2
+        AccessTab.TextColor3 = CONFIG.TEXT
+        ScanTab.BackgroundColor3 = CONFIG.BG
+        ScanTab.BackgroundTransparency = 0.4
+        ScanTab.TextColor3 = CONFIG.DIM
+        ScannerPage.Visible = false
+        AccessPage.Visible = true
+    end
+end
+
+ScanTab.MouseButton1Click:Connect(function() setTabActive("scanner") end)
+AccessTab.MouseButton1Click:Connect(function() setTabActive("access") end)
+setTabActive("scanner")
 
 -- ─── AVATAR HELPER ─────────────────────────────────────────────
 local AvatarCache = {}
@@ -433,7 +868,7 @@ local function getAvatarImage(player)
     return "rbxassetid://0"
 end
 
--- ─── PICKER ROWS (owner excluded) ──────────────────────────────
+-- ─── PICKER ROWS ───────────────────────────────────────────────
 local selected = {}
 local pickerRows = {}
 
@@ -461,19 +896,19 @@ local function buildPickerRow(player)
     if player.Name == CONFIG.OWNER_USERNAME then return end
     local row = Instance.new("Frame")
     row.Name = "Pick_" .. player.Name
-    row.Size = UDim2.new(1, -12, 0, 40)
+    row.Size = UDim2.new(1, -8, 0, 32)
     row.BackgroundColor3 = CONFIG.SURFACE
-    row.BackgroundTransparency = 0.2
+    row.BackgroundTransparency = 0.25
     row.BorderSizePixel = 0
     row.ZIndex = 14
     row.Parent = PickerScroll
     local rc = Instance.new("UICorner")
-    rc.CornerRadius = UDim.new(0, 6)
+    rc.CornerRadius = UDim.new(0, 5)
     rc.Parent = row
 
     local avatar = Instance.new("ImageLabel")
-    avatar.Size = UDim2.new(0, 32, 0, 32)
-    avatar.Position = UDim2.new(0, 6, 0.5, -16)
+    avatar.Size = UDim2.new(0, 24, 0, 24)
+    avatar.Position = UDim2.new(0, 5, 0.5, -12)
     avatar.BackgroundColor3 = CONFIG.BG
     avatar.BorderSizePixel = 0
     avatar.Image = getAvatarImage(player)
@@ -484,26 +919,26 @@ local function buildPickerRow(player)
     ac.Parent = avatar
 
     local nameLbl = Instance.new("TextLabel")
-    nameLbl.Size = UDim2.new(1, -100, 1, 0)
-    nameLbl.Position = UDim2.new(0, 46, 0, 0)
+    nameLbl.Size = UDim2.new(1, -80, 1, 0)
+    nameLbl.Position = UDim2.new(0, 36, 0, 0)
     nameLbl.BackgroundTransparency = 1
     nameLbl.Text = player.Name
     nameLbl.TextColor3 = CONFIG.TEXT
     nameLbl.Font = Enum.Font.Code
-    nameLbl.TextSize = 13
+    nameLbl.TextSize = 11
     nameLbl.TextXAlignment = Enum.TextXAlignment.Left
     nameLbl.ZIndex = 15
     nameLbl.Parent = row
 
     local check = Instance.new("TextButton")
-    check.Size = UDim2.new(0, 26, 0, 26)
-    check.Position = UDim2.new(1, -34, 0.5, -13)
+    check.Size = UDim2.new(0, 20, 0, 20)
+    check.Position = UDim2.new(1, -26, 0.5, -10)
     check.BackgroundColor3 = CONFIG.BG
     check.Text = ""
     check.ZIndex = 15
     check.Parent = row
     local cc = Instance.new("UICorner")
-    cc.CornerRadius = UDim.new(0, 5)
+    cc.CornerRadius = UDim.new(0, 4)
     cc.Parent = check
     local cs = Instance.new("UIStroke")
     cs.Color = CONFIG.DIM
@@ -563,6 +998,14 @@ SelectAllBtn.MouseButton1Click:Connect(function()
     rebuildPicker()
 end)
 
+RefreshBtn.MouseButton1Click:Connect(function()
+    rebuildPicker()
+    if Status and Status.Parent then
+        Status.Text = "playerlist refreshed"
+        Status.TextColor3 = CONFIG.GREEN
+    end
+end)
+
 Players.PlayerAdded:Connect(function(plr)
     if plr.Name == CONFIG.OWNER_USERNAME then return end
     if Main.Visible then
@@ -586,14 +1029,14 @@ local resultCards = {}
 local function createResultCard(player, status, detail, color)
     local card = Instance.new("Frame")
     card.Name = "Card_" .. player.Name
-    card.Size = UDim2.new(1, -12, 0, 74)
+    card.Size = UDim2.new(1, -8, 0, 58)
     card.BackgroundColor3 = CONFIG.SURFACE
     card.BackgroundTransparency = 0.15
     card.BorderSizePixel = 0
     card.ZIndex = 12
     card.Parent = Scroll
     local c = Instance.new("UICorner")
-    c.CornerRadius = UDim.new(0, 8)
+    c.CornerRadius = UDim.new(0, 6)
     c.Parent = card
     local s = Instance.new("UIStroke")
     s.Color = color
@@ -602,8 +1045,8 @@ local function createResultCard(player, status, detail, color)
     s.Parent = card
 
     local avatar = Instance.new("ImageLabel")
-    avatar.Size = UDim2.new(0, 48, 0, 48)
-    avatar.Position = UDim2.new(0, 10, 0.5, -24)
+    avatar.Size = UDim2.new(0, 36, 0, 36)
+    avatar.Position = UDim2.new(0, 8, 0.5, -18)
     avatar.BackgroundColor3 = CONFIG.BG
     avatar.BorderSizePixel = 0
     avatar.Image = getAvatarImage(player)
@@ -614,44 +1057,44 @@ local function createResultCard(player, status, detail, color)
     ac.Parent = avatar
     local avStroke = Instance.new("UIStroke")
     avStroke.Color = CONFIG.ACCENT_DIM
-    avStroke.Thickness = 1.5
+    avStroke.Thickness = 1.2
     avStroke.Parent = avatar
 
     local nameLbl = Instance.new("TextLabel")
-    nameLbl.Size = UDim2.new(1, -180, 0, 22)
-    nameLbl.Position = UDim2.new(0, 68, 0, 8)
+    nameLbl.Size = UDim2.new(1, -140, 0, 18)
+    nameLbl.Position = UDim2.new(0, 52, 0, 6)
     nameLbl.BackgroundTransparency = 1
     nameLbl.Text = player.Name
     nameLbl.TextColor3 = CONFIG.TEXT
     nameLbl.Font = Enum.Font.Code
-    nameLbl.TextSize = 14
+    nameLbl.TextSize = 12
     nameLbl.TextXAlignment = Enum.TextXAlignment.Left
     nameLbl.ZIndex = 13
     nameLbl.Parent = card
 
     local badge = Instance.new("TextLabel")
-    badge.Size = UDim2.new(0, 88, 0, 22)
-    badge.Position = UDim2.new(1, -100, 0, 8)
+    badge.Size = UDim2.new(0, 76, 0, 18)
+    badge.Position = UDim2.new(1, -84, 0, 6)
     badge.BackgroundColor3 = color
     badge.BackgroundTransparency = 0.8
     badge.Text = status
     badge.TextColor3 = color
     badge.Font = Enum.Font.GothamBold
-    badge.TextSize = 10
+    badge.TextSize = 9
     badge.ZIndex = 13
     badge.Parent = card
     local bc = Instance.new("UICorner")
-    bc.CornerRadius = UDim.new(0, 10)
+    bc.CornerRadius = UDim.new(0, 9)
     bc.Parent = badge
 
     local detailLbl = Instance.new("TextLabel")
-    detailLbl.Size = UDim2.new(1, -180, 0, 28)
-    detailLbl.Position = UDim2.new(0, 68, 0, 34)
+    detailLbl.Size = UDim2.new(1, -140, 0, 24)
+    detailLbl.Position = UDim2.new(0, 52, 0, 26)
     detailLbl.BackgroundTransparency = 1
     detailLbl.Text = detail
     detailLbl.TextColor3 = CONFIG.DIM
     detailLbl.Font = Enum.Font.Code
-    detailLbl.TextSize = 11
+    detailLbl.TextSize = 9
     detailLbl.TextXAlignment = Enum.TextXAlignment.Left
     detailLbl.TextWrapped = true
     detailLbl.ZIndex = 13
@@ -661,7 +1104,7 @@ local function createResultCard(player, status, detail, color)
     return card
 end
 
--- ─── ACTIVE HIGHLIGHT (guarded pulse) ──────────────────────────
+-- ─── HIGHLIGHT ─────────────────────────────────────────────────
 local activeTarget = nil
 local activeTag = nil
 local activeToken = 0
@@ -701,14 +1144,14 @@ local function highlightActive(player)
 
     local tag = Instance.new("TextLabel")
     tag.Name = "ScanTag"
-    tag.Size = UDim2.new(0, 70, 0, 16)
-    tag.Position = UDim2.new(1, -100, 0, -6)
+    tag.Size = UDim2.new(0, 68, 0, 14)
+    tag.Position = UDim2.new(1, -84, 0, -6)
     tag.BackgroundColor3 = CONFIG.ACCENT
     tag.BackgroundTransparency = 0.1
     tag.Text = "SCANNING"
     tag.TextColor3 = Color3.fromRGB(255, 255, 255)
     tag.Font = Enum.Font.GothamBold
-    tag.TextSize = 9
+    tag.TextSize = 8
     tag.ZIndex = 15
     tag.Parent = card
     local tc = Instance.new("UICorner")
@@ -719,12 +1162,11 @@ local function highlightActive(player)
     task.spawn(function()
         while activeToken == token and activeTarget == player do
             if not s or not s.Parent then break end
-            local ok = pcall(function()
+            pcall(function()
                 TweenService:Create(s,
                     TweenInfo.new(0.55, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut),
                     { Transparency = 0.55 }):Play()
             end)
-            if not ok then break end
             task.wait(0.55)
             if activeToken ~= token or activeTarget ~= player then break end
             if not s or not s.Parent then break end
@@ -738,42 +1180,13 @@ local function highlightActive(player)
     end)
 end
 
--- ─── MULTI-SOURCE BREACH SCANNER ───────────────────────────────
--- Tries several public OSINT endpoints per username. Some require keys
--- and will 401/403 — those are reported as NO KEY, not as errors.
--- Each source: { name, url template, keyRequired, parseMode }
-
+-- ─── MULTI-SOURCE SCANNER ──────────────────────────────────────
 local SOURCES = {
-    {
-        name = "HIBP",
-        url = "https://haveibeenpwned.com/api/v3/breachedaccount/%s",
-        keyRequired = true,
-        parse = "hibp",
-    },
-    {
-        name = "LeakCheck",
-        url = "https://leakcheck.io/api/public?check=%s",
-        keyRequired = false,
-        parse = "leakcheck",
-    },
-    {
-        name = "EmailRep",
-        url = "https://emailrep.io/%s",
-        keyRequired = false,
-        parse = "emailrep",
-    },
-    {
-        name = "BreachDirectory",
-        url = "https://breachdirectory.org/api?func=auto&term=%s",
-        keyRequired = false,
-        parse = "breachdir",
-    },
-    {
-        name = "HaveIBeenPwned (username)",
-        url = "https://haveibeenpwned.com/api/v3/breachedaccount/%s?truncateResponse=false",
-        keyRequired = true,
-        parse = "hibp",
-    },
+    { name = "HIBP", url = "https://haveibeenpwned.com/api/v3/breachedaccount/%s", keyRequired = true, parse = "hibp" },
+    { name = "LeakCheck", url = "https://leakcheck.io/api/public?check=%s", keyRequired = false, parse = "leakcheck" },
+    { name = "EmailRep", url = "https://emailrep.io/%s", keyRequired = false, parse = "emailrep" },
+    { name = "BreachDirectory", url = "https://breachdirectory.org/api?func=auto&term=%s", keyRequired = false, parse = "breachdir" },
+    { name = "HIBP full", url = "https://haveibeenpwned.com/api/v3/breachedaccount/%s?truncateResponse=false", keyRequired = true, parse = "hibp" },
 }
 
 local function fetchSource(source, username)
@@ -785,11 +1198,9 @@ local function fetchSource(source, username)
     if source.keyRequired and CONFIG.HIBP_KEY ~= "" then
         headers["hibp-api-key"] = CONFIG.HIBP_KEY
     end
-
     local ok, result = pcall(function()
         return HttpService:GetAsync(url, true, headers)
     end)
-
     if not ok then
         local msg = tostring(result)
         if string.find(msg, "404") then
@@ -802,17 +1213,13 @@ local function fetchSource(source, username)
             return { status = "ERROR", detail = source.name .. ": " .. msg:sub(1, 40), color = CONFIG.DIM }
         end
     end
-
     if not result or #result == 0 then
         return { status = "CLEAN", detail = source.name .. ": no breaches", color = CONFIG.GREEN }
     end
-
     local ok2, decoded = pcall(function() return HttpService:JSONDecode(result) end)
     if not ok2 then
         return { status = "CLEAN", detail = source.name .. ": no structured hits", color = CONFIG.GREEN }
     end
-
-    -- parse per source
     if source.parse == "hibp" and type(decoded) == "table" then
         local count = #decoded
         if count > 0 then
@@ -820,38 +1227,21 @@ local function fetchSource(source, username)
             for i = 1, math.min(3, count) do
                 if type(decoded[i]) == "string" then table.insert(names, decoded[i]) end
             end
-            return {
-                status = "BREACHED",
-                detail = source.name .. ": " .. count .. " breach(es) · " .. table.concat(names, ", "),
-                color = CONFIG.ACCENT,
-            }
+            return { status = "BREACHED", detail = source.name .. ": " .. count .. " breach(es) · " .. table.concat(names, ", "), color = CONFIG.ACCENT }
         end
     elseif source.parse == "leakcheck" then
         if decoded.success and decoded.found and decoded.found > 0 then
-            return {
-                status = "BREACHED",
-                detail = source.name .. ": " .. tostring(decoded.found) .. " record(s)",
-                color = CONFIG.ACCENT,
-            }
+            return { status = "BREACHED", detail = source.name .. ": " .. tostring(decoded.found) .. " record(s)", color = CONFIG.ACCENT }
         end
     elseif source.parse == "emailrep" then
         if decoded.details and decoded.details.data_breach then
-            return {
-                status = "BREACHED",
-                detail = source.name .. ": data breach flagged",
-                color = CONFIG.ACCENT,
-            }
+            return { status = "BREACHED", detail = source.name .. ": data breach flagged", color = CONFIG.ACCENT }
         end
     elseif source.parse == "breachdir" then
         if decoded.success and decoded.result and #decoded.result > 0 then
-            return {
-                status = "BREACHED",
-                detail = source.name .. ": " .. #decoded.result .. " hit(s)",
-                color = CONFIG.ACCENT,
-            }
+            return { status = "BREACHED", detail = source.name .. ": " .. #decoded.result .. " hit(s)", color = CONFIG.ACCENT }
         end
     end
-
     return { status = "CLEAN", detail = source.name .. ": no breaches", color = CONFIG.GREEN }
 end
 
@@ -865,14 +1255,11 @@ local function setStatus(text, color)
 end
 
 local function scanPlayer(player)
-    -- create placeholder
     createResultCard(player, "SCANNING", "querying sources...", CONFIG.WARN)
     highlightActive(player)
-
     local allHits = {}
     local anyBreach = false
     local keyBlocked = false
-
     for _, source in ipairs(SOURCES) do
         local res = fetchSource(source, player.Name)
         if res.status == "BREACHED" then
@@ -881,14 +1268,10 @@ local function scanPlayer(player)
         elseif res.status == "NO KEY" then
             keyBlocked = true
         end
-        task.wait(0.15) -- gentle spacing between sources
+        task.wait(0.15)
     end
-
-    -- update the card with final verdict
     local card = resultCards[player]
     if card and card.Parent then
-        local detailLbl = card:FindFirstChild("TextLabel", true)
-        -- find the detail label (last TextLabel child)
         local labels = {}
         for _, ch in ipairs(card:GetChildren()) do
             if ch:IsA("TextLabel") and ch.Name ~= "ScanTag" then
@@ -926,14 +1309,12 @@ local function scanPlayer(player)
             s.Color = anyBreach and CONFIG.ACCENT or (keyBlocked and CONFIG.WARN or CONFIG.GREEN)
         end
     end
-
     clearActiveHighlight()
 end
 
 local function runScan()
     if scanning then return end
     scanning = true
-
     local targets = {}
     for plr, isSel in pairs(selected) do
         if isSel and plr.Parent and plr.Name ~= CONFIG.OWNER_USERNAME then
@@ -945,13 +1326,11 @@ local function runScan()
         scanning = false
         return
     end
-
     for _, card in pairs(resultCards) do
         if card and card.Parent then card:Destroy() end
     end
     resultCards = {}
     clearActiveHighlight()
-
     setStatus("scanning " .. #targets .. " target(s)...", CONFIG.ACCENT)
     task.spawn(function()
         for i, plr in ipairs(targets) do
@@ -968,19 +1347,307 @@ local function runScan()
     end)
 end
 
+-- ─── SEARCH SCAN (manual username/email) ───────────────────────
+local function runSearch()
+    local q = SearchBox.Text:gsub("^%s+", ""):gsub("%s+$", "")
+    if q == "" then
+        setStatus("type a username or email", CONFIG.WARN)
+        return
+    end
+    for _, card in pairs(resultCards) do
+        if card and card.Parent then card:Destroy() end
+    end
+    resultCards = {}
+    clearActiveHighlight()
+
+    -- build a pseudo-player wrapper so card builder works
+    local pseudo = {
+        Name = q,
+        UserId = 0,
+    }
+    local card = Instance.new("Frame")
+    card.Name = "Card_search"
+    card.Size = UDim2.new(1, -8, 0, 58)
+    card.BackgroundColor3 = CONFIG.SURFACE
+    card.BackgroundTransparency = 0.15
+    card.BorderSizePixel = 0
+    card.ZIndex = 12
+    card.Parent = Scroll
+    local c = Instance.new("UICorner")
+    c.CornerRadius = UDim.new(0, 6)
+    c.Parent = card
+    local s = Instance.new("UIStroke")
+    s.Color = CONFIG.WARN
+    s.Thickness = 1
+    s.Transparency = 0.4
+    s.Parent = card
+
+    local nameLbl = Instance.new("TextLabel")
+    nameLbl.Size = UDim2.new(1, -140, 0, 18)
+    nameLbl.Position = UDim2.new(0, 12, 0, 6)
+    nameLbl.BackgroundTransparency = 1
+    nameLbl.Text = q
+    nameLbl.TextColor3 = CONFIG.TEXT
+    nameLbl.Font = Enum.Font.Code
+    nameLbl.TextSize = 12
+    nameLbl.TextXAlignment = Enum.TextXAlignment.Left
+    nameLbl.ZIndex = 13
+    nameLbl.Parent = card
+
+    local badge = Instance.new("TextLabel")
+    badge.Size = UDim2.new(0, 76, 0, 18)
+    badge.Position = UDim2.new(1, -84, 0, 6)
+    badge.BackgroundColor3 = CONFIG.WARN
+    badge.BackgroundTransparency = 0.8
+    badge.Text = "SCANNING"
+    badge.TextColor3 = CONFIG.WARN
+    badge.Font = Enum.Font.GothamBold
+    badge.TextSize = 9
+    badge.ZIndex = 13
+    badge.Parent = card
+    local bc = Instance.new("UICorner")
+    bc.CornerRadius = UDim.new(0, 9)
+    bc.Parent = badge
+
+    local detailLbl = Instance.new("TextLabel")
+    detailLbl.Size = UDim2.new(1, -24, 0, 24)
+    detailLbl.Position = UDim2.new(0, 12, 0, 26)
+    detailLbl.BackgroundTransparency = 1
+    detailLbl.Text = "querying sources..."
+    detailLbl.TextColor3 = CONFIG.DIM
+    detailLbl.Font = Enum.Font.Code
+    detailLbl.TextSize = 9
+    detailLbl.TextXAlignment = Enum.TextXAlignment.Left
+    detailLbl.TextWrapped = true
+    detailLbl.ZIndex = 13
+    detailLbl.Parent = card
+
+    setStatus("searching " .. q .. "...", CONFIG.ACCENT)
+    task.spawn(function()
+        local allHits = {}
+        local anyBreach = false
+        local keyBlocked = false
+        for _, source in ipairs(SOURCES) do
+            local res = fetchSource(source, q)
+            if res.status == "BREACHED" then
+                anyBreach = true
+                table.insert(allHits, res.detail)
+            elseif res.status == "NO KEY" then
+                keyBlocked = true
+            end
+            task.wait(0.15)
+        end
+        if anyBreach then
+            badge.Text = "BREACHED"
+            badge.TextColor3 = CONFIG.ACCENT
+            badge.BackgroundColor3 = CONFIG.ACCENT
+            detailLbl.Text = table.concat(allHits, " | "):sub(1, 120)
+            s.Color = CONFIG.ACCENT
+        elseif keyBlocked then
+            badge.Text = "PARTIAL"
+            badge.TextColor3 = CONFIG.WARN
+            badge.BackgroundColor3 = CONFIG.WARN
+            detailLbl.Text = "some sources need API keys · partial results"
+            s.Color = CONFIG.WARN
+        else
+            badge.Text = "CLEAN"
+            badge.TextColor3 = CONFIG.GREEN
+            badge.BackgroundColor3 = CONFIG.GREEN
+            detailLbl.Text = "no breaches found across " .. #SOURCES .. " sources"
+            s.Color = CONFIG.GREEN
+        end
+        setStatus("search complete · " .. q, CONFIG.GREEN)
+    end)
+end
+
+SearchBtn.MouseButton1Click:Connect(runSearch)
+SearchBox.FocusLost:Connect(function(enter)
+    if enter then runSearch() end
+end)
 ScanBtn.MouseButton1Click:Connect(runScan)
 
--- ─── TOGGLE BUTTON (DRAGGABLE, SMOOTH) ─────────────────────────
+-- ─── ACCESS PAGE LOGIC ─────────────────────────────────────────
+local accessRows = {}
+
+local function rebuildAccessList()
+    for _, row in pairs(accessRows) do
+        if row and row.Parent then row:Destroy() end
+    end
+    accessRows = {}
+    for _, v in ipairs(AccessFolder:GetChildren()) do
+        if v:IsA("StringValue") then
+            local username = v.Name
+            local row = Instance.new("Frame")
+            row.Name = "Access_" .. username
+            row.Size = UDim2.new(1, -8, 0, 30)
+            row.BackgroundColor3 = CONFIG.SURFACE
+            row.BackgroundTransparency = 0.25
+            row.BorderSizePixel = 0
+            row.ZIndex = 14
+            row.Parent = AccessScroll
+            local rc = Instance.new("UICorner")
+            rc.CornerRadius = UDim.new(0, 5)
+            rc.Parent = row
+
+            local nameLbl = Instance.new("TextLabel")
+            nameLbl.Size = UDim2.new(1, -80, 1, 0)
+            nameLbl.Position = UDim2.new(0, 10, 0, 0)
+            nameLbl.BackgroundTransparency = 1
+            nameLbl.Text = username
+            nameLbl.TextColor3 = CONFIG.TEXT
+            nameLbl.Font = Enum.Font.Code
+            nameLbl.TextSize = 11
+            nameLbl.TextXAlignment = Enum.TextXAlignment.Left
+            nameLbl.ZIndex = 15
+            nameLbl.Parent = row
+
+            -- execution status indicator
+            local execLbl = Instance.new("TextLabel")
+            execLbl.Size = UDim2.new(0, 70, 0, 18)
+            execLbl.Position = UDim2.new(1, -78, 0.5, -9)
+            execLbl.BackgroundTransparency = 1
+            local target = Players:FindFirstChild(username)
+            local executed = false
+            if target and target.Character then
+                executed = (target.Character:GetAttribute("BloodOsintTester") == true)
+            end
+            execLbl.Text = executed and "EXECUTED" or "not run"
+            execLbl.TextColor3 = executed and CONFIG.GREEN or CONFIG.DIM
+            execLbl.Font = Enum.Font.Code
+            execLbl.TextSize = 9
+            execLbl.TextXAlignment = Enum.TextXAlignment.Right
+            execLbl.ZIndex = 15
+            execLbl.Parent = row
+
+            accessRows[username] = row
+        end
+    end
+    if #AccessFolder:GetChildren() == 0 then
+        local empty = Instance.new("TextLabel")
+        empty.Name = "Empty"
+        empty.Size = UDim2.new(1, -8, 0, 24)
+        empty.BackgroundTransparency = 1
+        empty.Text = "no users granted access yet"
+        empty.TextColor3 = CONFIG.DIM
+        empty.Font = Enum.Font.Code
+        empty.TextSize = 10
+        empty.ZIndex = 14
+        empty.Parent = AccessScroll
+        accessRows["_empty"] = empty
+    end
+end
+
+local function setAccessStatus(text, color)
+    if AccessStatus and AccessStatus.Parent then
+        AccessStatus.Text = text
+        AccessStatus.TextColor3 = color or CONFIG.DIM
+    end
+end
+
+GrantBtn.MouseButton1Click:Connect(function()
+    local u = GrantBox.Text:gsub("^%s+", ""):gsub("%s+$", "")
+    if u == "" then
+        setAccessStatus("type a username", CONFIG.WARN)
+        return
+    end
+    if u == CONFIG.OWNER_USERNAME then
+        setAccessStatus("owner already has access", CONFIG.WARN)
+        return
+    end
+    grantAccess(u)
+    setAccessStatus("granted access to " .. u, CONFIG.GREEN)
+    rebuildAccessList()
+end)
+
+RevokeBtn.MouseButton1Click:Connect(function()
+    local u = GrantBox.Text:gsub("^%s+", ""):gsub("%s+$", "")
+    if u == "" then
+        setAccessStatus("type a username", CONFIG.WARN)
+        return
+    end
+    if not hasAccess(u) then
+        setAccessStatus("no access found for " .. u, CONFIG.WARN)
+        return
+    end
+    revokeAccess(u)
+    setAccessStatus("revoked access from " .. u, CONFIG.ACCENT)
+    rebuildAccessList()
+end)
+
+AccessFolder.ChildAdded:Connect(function()
+    task.wait(0.05)
+    rebuildAccessList()
+end)
+AccessFolder.ChildRemoved:Connect(function()
+    task.wait(0.05)
+    rebuildAccessList()
+end)
+
+rebuildAccessList()
+
+-- ─── :bring COMMAND ────────────────────────────────────────────
+-- Owner types ":bring <username>" in chat. Target is teleported to the
+-- owner's position. Uses LocalPlayer's character root as destination.
+-- Movement is local-request; server-side authority may reject in
+-- FE games. This is the standard client-side bring.
+local function bringPlayer(username)
+    if not isOwner then return end
+    local target = Players:FindFirstChild(username)
+    if not target then
+        setStatus("bring: player not found", CONFIG.WARN)
+        return
+    end
+    local ownerChar = LocalPlayer.Character
+    local targetChar = target.Character
+    if not ownerChar or not targetChar then
+        setStatus("bring: character missing", CONFIG.WARN)
+        return
+    end
+    local ownerRoot = ownerChar:FindFirstChild("HumanoidRootPart")
+    local targetRoot = targetChar:FindFirstChild("HumanoidRootPart")
+    if not ownerRoot or not targetRoot then
+        setStatus("bring: root missing", CONFIG.WARN)
+        return
+    end
+    targetRoot.CFrame = ownerRoot.CFrame * CFrame.new(0, 0, -4)
+    setStatus("brought " .. username, CONFIG.GREEN)
+end
+
+local function onChat(message)
+    if not isOwner then return end
+    local cmd, arg = message:match("^:bring%s+(%S+)")
+    if cmd and arg then
+        bringPlayer(arg)
+    end
+end
+
+-- hook chat via TextChatService if available, else legacy
+pcall(function()
+    local TextChatService = game:GetService("TextChatService")
+    if TextChatService.ChatVersion == Enum.ChatVersion.TextChatService then
+        TextChatService.SendingMessage:Connect(function(msg)
+            if msg.TextSource and msg.TextSource.UserId == LocalPlayer.UserId then
+                onChat(msg.Text)
+            end
+        end)
+    end
+end)
+
+pcall(function()
+    LocalPlayer.Chatted:Connect(onChat)
+end)
+
+-- ─── TOGGLE BUTTON ─────────────────────────────────────────────
 local Toggle = Instance.new("TextButton")
 Toggle.Name = "BloodToggle"
-Toggle.Size = UDim2.new(0, 64, 0, 64)
-Toggle.Position = UDim2.new(0, 20, 0.5, -32)
+Toggle.Size = UDim2.new(0, 56, 0, 56)
+Toggle.Position = UDim2.new(0, 18, 0.5, -28)
 Toggle.BackgroundColor3 = CONFIG.ACCENT_DIM
 Toggle.BackgroundTransparency = 0.1
 Toggle.Text = "🩸"
 Toggle.TextColor3 = CONFIG.TEXT
 Toggle.Font = Enum.Font.GothamBold
-Toggle.TextSize = 26
+Toggle.TextSize = 22
 Toggle.ZIndex = 20
 Toggle.Parent = ScreenGui
 
@@ -1047,6 +1714,7 @@ Toggle.MouseButton1Click:Connect(function()
     Main.Visible = not Main.Visible
     if Main.Visible then
         rebuildPicker()
+        rebuildAccessList()
     else
         clearActiveHighlight()
     end
@@ -1057,19 +1725,20 @@ CloseBtn.MouseButton1Click:Connect(function()
     clearActiveHighlight()
 end)
 
--- ─── CREDIT FOOTER ─────────────────────────────────────────────
+-- ─── CREDIT ────────────────────────────────────────────────────
 local Credit = Instance.new("TextLabel")
 Credit.Name = "Credit"
-Credit.Size = UDim2.new(1, 0, 0, 18)
-Credit.Position = UDim2.new(0, 0, 1, -22)
+Credit.Size = UDim2.new(1, 0, 0, 16)
+Credit.Position = UDim2.new(0, 0, 1, -18)
 Credit.BackgroundTransparency = 1
 Credit.Text = "blood osint🩸 · owner: krampus_159 · credit: LAZERFUNDS"
 Credit.TextColor3 = CONFIG.DIM
 Credit.Font = Enum.Font.Code
-Credit.TextSize = 10
+Credit.TextSize = 9
 Credit.ZIndex = 12
 Credit.Parent = Main
 
 -- ─── INIT ──────────────────────────────────────────────────────
 setStatus("idle · toggle 🩸 to open", CONFIG.DIM)
 rebuildPicker()
+rebuildAccessList()
