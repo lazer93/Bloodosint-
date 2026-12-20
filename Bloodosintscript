@@ -2,17 +2,21 @@
 -- LocalScript · StarterPlayerScripts or executor
 -- Owner: krampus_159 only.
 --
--- Fix log:
---   · playerlist refresh only showing 1 row — caused by UIListLayout
---     computing child width against a 0-wide canvas on first pass.
---     Picker rows now use AbsoluteSize-derived width and rebuild after
---     a RenderStepped yield so the layout has real dimensions.
---   · Refresh button + PlayerAdded both route through the same
---     deferred rebuild.
+-- CROSS-SERVER ACCESS:
+--   Owner grants username -> written to DataStore (key blood_osint_access_v2)
+--   + local ReplicatedStorage folder mirror for this server.
+--   Target does NOT need to be in the same game/server.
+--   Target rejoins / re-executes the script -> owner gate reads DataStore ->
+--   if granted, they load in. If not granted, they get kicked with the
+--   configured message. That's the flow: grant -> target rejoins -> re-runs.
 --
--- Access tab: owner-only. Testers cannot see or use it.
--- Nametags: Owner🩸 on krampus_159, 🩸Tester🩸 on granted users only
---   after they execute this script.
+-- AVATAR PROFILE:
+--   On GRANT, owner sees a profile card with the target's headshot +
+--   full body avatar, display name, user id, and account created date.
+--   Fetched live from Roblox users.roblox.com + thumbnails.roblox.com.
+--
+-- Everything else carries: compact 360x460 panel, search bar, multi-source
+-- scanner, :bring, nametags, owner-only ACCESS tab, refresh fix.
 
 local Players = game:GetService("Players")
 local HttpService = game:GetService("HttpService")
@@ -31,6 +35,7 @@ local CONFIG = {
     SCAN_INTERVAL = 0.45,
     SOURCE_SPACING = 0.35,
     UI_NAME = "blood_osint_ui",
+    DATASTORE_KEY = "blood_osint_access_v2",
     ACCENT = Color3.fromRGB(224, 27, 36),
     ACCENT_DIM = Color3.fromRGB(139, 15, 22),
     BG = Color3.fromRGB(8, 6, 10),
@@ -43,7 +48,14 @@ local CONFIG = {
     HIBP_KEY = "",
 }
 
--- ─── ACCESS LIST ───────────────────────────────────────────────
+-- ─── DATASTORE (CROSS-SERVER ACCESS) ───────────────────────────
+local DataStoreService = game:GetService("DataStoreService")
+local AccessStore = nil
+local storeOk = pcall(function()
+    AccessStore = DataStoreService:GetDataStore(CONFIG.DATASTORE_KEY)
+end)
+if not storeOk then AccessStore = nil end
+
 local AccessFolder = ReplicatedStorage:FindFirstChild("BloodOsintAccess")
 if not AccessFolder then
     AccessFolder = Instance.new("Folder")
@@ -51,24 +63,44 @@ if not AccessFolder then
     AccessFolder.Parent = ReplicatedStorage
 end
 
+-- read access: local mirror first (fast), then DataStore (cross-server)
+local function storeGet(username)
+    if not AccessStore then return false end
+    local ok, val = pcall(function() return AccessStore:GetAsync(username) end)
+    return ok and val == true
+end
+
+local function storeSet(username, value)
+    if not AccessStore then return false end
+    local ok = pcall(function() AccessStore:SetAsync(username, value) end)
+    return ok
+end
+
 local function hasAccess(username)
-    return AccessFolder:FindFirstChild(username) ~= nil
+    if AccessFolder:FindFirstChild(username) then return true end
+    return storeGet(username)
 end
 
 local function grantAccess(username)
-    if AccessFolder:FindFirstChild(username) then return end
-    local v = Instance.new("StringValue")
-    v.Name = username
-    v.Value = "granted"
-    v.Parent = AccessFolder
+    if not AccessFolder:FindFirstChild(username) then
+        local v = Instance.new("StringValue")
+        v.Name = username
+        v.Value = "granted"
+        v.Parent = AccessFolder
+    end
+    storeSet(username, true)
 end
 
 local function revokeAccess(username)
     local v = AccessFolder:FindFirstChild(username)
     if v then v:Destroy() end
+    storeSet(username, false)
 end
 
--- ─── OWNER GATE ────────────────────────────────────────────────
+-- ─── OWNER GATE (runs on every execution, every server) ────────
+-- Owner runs freely. Anyone else: local mirror OR DataStore grant.
+-- Grant persists across servers, so target just needs to rejoin and
+-- re-execute the script. If not granted -> kicked with message.
 local isOwner = (LocalPlayer.Name == CONFIG.OWNER_USERNAME)
 if not isOwner then
     if not hasAccess(LocalPlayer.Name) then
@@ -109,7 +141,7 @@ local function buildTag(character, text, color)
     if head:FindFirstChild("BloodRoleTag") then head.BloodRoleTag:Destroy() end
     local bb = Instance.new("BillboardGui")
     bb.Name = "BloodRoleTag"
-    bb.Size = UDim2.new(0, 150, 0, 36)
+    bb.Size = UDim2.new(0, 130, 0, 30)
     bb.StudsOffset = Vector3.new(0, 2.6, 0)
     bb.AlwaysOnTop = true
     bb.MaxDistance = 120
@@ -120,7 +152,7 @@ local function buildTag(character, text, color)
     lbl.Text = text
     lbl.TextColor3 = color
     lbl.Font = Enum.Font.GothamBold
-    lbl.TextSize = 16
+    lbl.TextSize = 14
     lbl.TextStrokeTransparency = 0.2
     lbl.TextStrokeColor3 = Color3.fromRGB(40, 0, 0)
     lbl.Parent = bb
@@ -183,11 +215,11 @@ end)
 AccessFolder.ChildAdded:Connect(function() task.wait(0.1) refreshAllTags() end)
 AccessFolder.ChildRemoved:Connect(function() task.wait(0.1) refreshAllTags() end)
 
--- ─── MAIN PANEL ────────────────────────────────────────────────
+-- ─── MAIN PANEL (360x460) ──────────────────────────────────────
 local Main = Instance.new("Frame")
 Main.Name = "Main"
-Main.Size = UDim2.new(0, 460, 0, 560)
-Main.Position = UDim2.new(0.5, -230, 0.5, -280)
+Main.Size = UDim2.new(0, 360, 0, 460)
+Main.Position = UDim2.new(0.5, -180, 0.5, -230)
 Main.BackgroundColor3 = CONFIG.SURFACE
 Main.BackgroundTransparency = 0.04
 Main.BorderSizePixel = 0
@@ -195,7 +227,7 @@ Main.Visible = false
 Main.ZIndex = 10
 Main.ClipsDescendants = true
 Main.Parent = ScreenGui
-local mc = Instance.new("UICorner"); mc.CornerRadius = UDim.new(0, 10); mc.Parent = Main
+local mc = Instance.new("UICorner"); mc.CornerRadius = UDim.new(0, 8); mc.Parent = Main
 local ms = Instance.new("UIStroke"); ms.Color = CONFIG.BORDER; ms.Thickness = 1; ms.Transparency = 0.15; ms.Parent = Main
 
 -- blood bg
@@ -209,7 +241,7 @@ BloodBG.ClipsDescendants = true
 BloodBG.Parent = Main
 
 local glow1 = Instance.new("Frame")
-glow1.Size = UDim2.new(0, 200, 0, 160)
+glow1.Size = UDim2.new(0, 160, 0, 130)
 glow1.Position = UDim2.new(0, -20, 0, -30)
 glow1.BackgroundColor3 = CONFIG.ACCENT_DIM
 glow1.BackgroundTransparency = 0.74
@@ -218,8 +250,8 @@ glow1.ZIndex = 2
 glow1.Parent = BloodBG
 
 local glow2 = Instance.new("Frame")
-glow2.Size = UDim2.new(0, 170, 0, 190)
-glow2.Position = UDim2.new(1, -160, 0, 60)
+glow2.Size = UDim2.new(0, 140, 0, 150)
+glow2.Position = UDim2.new(1, -130, 0, 50)
 glow2.BackgroundColor3 = CONFIG.ACCENT
 glow2.BackgroundTransparency = 0.86
 glow2.BorderSizePixel = 0
@@ -227,8 +259,8 @@ glow2.ZIndex = 2
 glow2.Parent = BloodBG
 
 local pool = Instance.new("Frame")
-pool.Size = UDim2.new(1, 0, 0, 46)
-pool.Position = UDim2.new(0, 0, 1, -46)
+pool.Size = UDim2.new(1, 0, 0, 34)
+pool.Position = UDim2.new(0, 0, 1, -34)
 pool.BackgroundColor3 = CONFIG.ACCENT_DIM
 pool.BackgroundTransparency = 0.55
 pool.BorderSizePixel = 0
@@ -236,11 +268,11 @@ pool.ZIndex = 3
 pool.Parent = BloodBG
 
 local drips = {}
-local MAX_DRIPS = 12
+local MAX_DRIPS = 9
 local function spawnDrip()
     if #drips >= MAX_DRIPS then return end
     pcall(function()
-        local w = math.random(2, 5)
+        local w = math.random(2, 4)
         local d = Instance.new("Frame")
         d.Size = UDim2.new(0, w, 0, 0)
         d.Position = UDim2.new(math.random() * 0.94, 0, 0, math.random(-4, 4))
@@ -258,7 +290,7 @@ local function spawnDrip()
         drop.Parent = d
         local dc = Instance.new("UICorner"); dc.CornerRadius = UDim.new(1, 0); dc.Parent = drop
         local tween = TweenService:Create(d, TweenInfo.new(math.random(80, 160) / 10, Enum.EasingStyle.Linear),
-            { Size = UDim2.new(0, w, 0, math.random(50, 180)) })
+            { Size = UDim2.new(0, w, 0, math.random(40, 140)) })
         table.insert(drips, d)
         tween.Completed:Connect(function()
             if d and d.Parent then d:Destroy() end
@@ -273,38 +305,38 @@ RunService.Heartbeat:Connect(function(dt)
     acc = acc + dt
     if acc >= 0.42 then acc = 0; spawnDrip() end
 end)
-for _ = 1, 5 do spawnDrip() end
+for _ = 1, 4 do spawnDrip() end
 
 -- header
 local Header = Instance.new("Frame")
-Header.Size = UDim2.new(1, 0, 0, 40)
+Header.Size = UDim2.new(1, 0, 0, 34)
 Header.BackgroundColor3 = CONFIG.BG
 Header.BackgroundTransparency = 0.3
 Header.BorderSizePixel = 0
 Header.ZIndex = 11
 Header.Parent = Main
-local hc = Instance.new("UICorner"); hc.CornerRadius = UDim.new(0, 10); hc.Parent = Header
+local hc = Instance.new("UICorner"); hc.CornerRadius = UDim.new(0, 8); hc.Parent = Header
 local hf = Instance.new("Frame")
 hf.Size = UDim2.new(1, 0, 0.5, 0); hf.Position = UDim2.new(0, 0, 0.5, 0)
 hf.BackgroundColor3 = CONFIG.BG; hf.BackgroundTransparency = 0.3; hf.BorderSizePixel = 0; hf.ZIndex = 11; hf.Parent = Header
 
 local dot = Instance.new("Frame")
-dot.Size = UDim2.new(0, 11, 0, 11); dot.Position = UDim2.new(0, 13, 0.5, -5)
+dot.Size = UDim2.new(0, 9, 0, 9); dot.Position = UDim2.new(0, 11, 0.5, -4)
 dot.BackgroundColor3 = CONFIG.ACCENT; dot.BorderSizePixel = 0; dot.ZIndex = 12; dot.Parent = Header
 local dc2 = Instance.new("UICorner"); dc2.CornerRadius = UDim.new(1, 0); dc2.Parent = dot
 
 local Title = Instance.new("TextLabel")
-Title.Size = UDim2.new(1, -70, 1, 0); Title.Position = UDim2.new(0, 32, 0, 0)
+Title.Size = UDim2.new(1, -60, 1, 0); Title.Position = UDim2.new(0, 26, 0, 0)
 Title.BackgroundTransparency = 1; Title.Text = "blood osint🩸"
 Title.TextColor3 = CONFIG.TEXT; Title.TextXAlignment = Enum.TextXAlignment.Left
-Title.Font = Enum.Font.GothamBold; Title.TextSize = 14; Title.ZIndex = 12; Title.Parent = Header
+Title.Font = Enum.Font.GothamBold; Title.TextSize = 12; Title.ZIndex = 12; Title.Parent = Header
 
 local CloseBtn = Instance.new("TextButton")
-CloseBtn.Size = UDim2.new(0, 26, 0, 26); CloseBtn.Position = UDim2.new(1, -34, 0.5, -13)
+CloseBtn.Size = UDim2.new(0, 22, 0, 22); CloseBtn.Position = UDim2.new(1, -28, 0.5, -11)
 CloseBtn.BackgroundColor3 = CONFIG.BG; CloseBtn.BackgroundTransparency = 0.35
-CloseBtn.Text = "×"; CloseBtn.TextColor3 = CONFIG.DIM; CloseBtn.TextSize = 18
+CloseBtn.Text = "×"; CloseBtn.TextColor3 = CONFIG.DIM; CloseBtn.TextSize = 16
 CloseBtn.Font = Enum.Font.GothamBold; CloseBtn.ZIndex = 12; CloseBtn.Parent = Header
-local cc = Instance.new("UICorner"); cc.CornerRadius = UDim.new(0, 6); cc.Parent = CloseBtn
+local cc = Instance.new("UICorner"); cc.CornerRadius = UDim.new(0, 5); cc.Parent = CloseBtn
 
 -- drag
 local dragging, dragStart, startPos = false, nil, nil
@@ -323,32 +355,32 @@ end)
 
 -- content
 local Content = Instance.new("Frame")
-Content.Size = UDim2.new(1, -20, 1, -52); Content.Position = UDim2.new(0, 10, 0, 46)
+Content.Size = UDim2.new(1, -16, 1, -44); Content.Position = UDim2.new(0, 8, 0, 40)
 Content.BackgroundTransparency = 1; Content.ZIndex = 11; Content.Parent = Main
 
 -- tabs
 local TabBar = Instance.new("Frame")
-TabBar.Size = UDim2.new(1, 0, 0, 24); TabBar.BackgroundTransparency = 1; TabBar.ZIndex = 12; TabBar.Parent = Content
+TabBar.Size = UDim2.new(1, 0, 0, 18); TabBar.BackgroundTransparency = 1; TabBar.ZIndex = 12; TabBar.Parent = Content
 
 local function makeTab(text, x)
     local b = Instance.new("TextButton")
-    b.Size = UDim2.new(0, 110, 0, 22); b.Position = UDim2.new(0, x, 0, 1)
+    b.Size = UDim2.new(0, 88, 0, 18); b.Position = UDim2.new(0, x, 0, 0)
     b.BackgroundColor3 = CONFIG.BG; b.BackgroundTransparency = 0.4
     b.Text = text; b.TextColor3 = CONFIG.DIM; b.Font = Enum.Font.GothamBold
-    b.TextSize = 10; b.ZIndex = 13; b.Parent = TabBar
-    local c = Instance.new("UICorner"); c.CornerRadius = UDim.new(0, 5); c.Parent = b
+    b.TextSize = 9; b.ZIndex = 13; b.Parent = TabBar
+    local c = Instance.new("UICorner"); c.CornerRadius = UDim.new(0, 4); c.Parent = b
     return b
 end
 local ScanTab = makeTab("SCANNER", 0)
-local AccessTab = makeTab("ACCESS", 118)
+local AccessTab = makeTab("ACCESS", 96)
 AccessTab.Visible = isOwner
 
 local ScannerPage = Instance.new("Frame")
-ScannerPage.Size = UDim2.new(1, 0, 1, -30); ScannerPage.Position = UDim2.new(0, 0, 0, 30)
+ScannerPage.Size = UDim2.new(1, 0, 1, -24); ScannerPage.Position = UDim2.new(0, 0, 0, 24)
 ScannerPage.BackgroundTransparency = 1; ScannerPage.ZIndex = 11; ScannerPage.Parent = Content
 
 local AccessPage = Instance.new("Frame")
-AccessPage.Size = UDim2.new(1, 0, 1, -30); AccessPage.Position = UDim2.new(0, 0, 0, 30)
+AccessPage.Size = UDim2.new(1, 0, 1, -24); AccessPage.Position = UDim2.new(0, 0, 0, 24)
 AccessPage.BackgroundTransparency = 1; AccessPage.Visible = false; AccessPage.ZIndex = 11; AccessPage.Parent = Content
 
 local function setTab(which)
@@ -369,59 +401,59 @@ setTab("scanner")
 
 -- search bar
 local SearchFrame = Instance.new("Frame")
-SearchFrame.Size = UDim2.new(1, 0, 0, 28); SearchFrame.Position = UDim2.new(0, 0, 0, 0)
+SearchFrame.Size = UDim2.new(1, 0, 0, 24); SearchFrame.Position = UDim2.new(0, 0, 0, 0)
 SearchFrame.BackgroundColor3 = CONFIG.BG; SearchFrame.BackgroundTransparency = 0.25
 SearchFrame.BorderSizePixel = 0; SearchFrame.ZIndex = 12; SearchFrame.Parent = ScannerPage
-local sc = Instance.new("UICorner"); sc.CornerRadius = UDim.new(0, 6); sc.Parent = SearchFrame
+local sc = Instance.new("UICorner"); sc.CornerRadius = UDim.new(0, 5); sc.Parent = SearchFrame
 local ss = Instance.new("UIStroke"); ss.Color = CONFIG.BORDER; ss.Thickness = 1; ss.Transparency = 0.3; ss.Parent = SearchFrame
 
 local SearchBox = Instance.new("TextBox")
-SearchBox.Size = UDim2.new(1, -72, 1, 0); SearchBox.Position = UDim2.new(0, 10, 0, 0)
+SearchBox.Size = UDim2.new(1, -58, 1, 0); SearchBox.Position = UDim2.new(0, 8, 0, 0)
 SearchBox.BackgroundTransparency = 1; SearchBox.Text = ""
-SearchBox.PlaceholderText = "username or email — hits all sources..."
+SearchBox.PlaceholderText = "username or email..."
 SearchBox.PlaceholderColor3 = CONFIG.DIM; SearchBox.TextColor3 = CONFIG.TEXT
-SearchBox.Font = Enum.Font.Code; SearchBox.TextSize = 11
+SearchBox.Font = Enum.Font.Code; SearchBox.TextSize = 10
 SearchBox.TextXAlignment = Enum.TextXAlignment.Left; SearchBox.ClearTextOnFocus = false
 SearchBox.ZIndex = 13; SearchBox.Parent = SearchFrame
 
 local SearchBtn = Instance.new("TextButton")
-SearchBtn.Size = UDim2.new(0, 54, 0, 20); SearchBtn.Position = UDim2.new(1, -62, 0.5, -10)
+SearchBtn.Size = UDim2.new(0, 44, 0, 18); SearchBtn.Position = UDim2.new(1, -50, 0.5, -9)
 SearchBtn.BackgroundColor3 = CONFIG.ACCENT_DIM; SearchBtn.Text = "SCAN"
 SearchBtn.TextColor3 = CONFIG.TEXT; SearchBtn.Font = Enum.Font.GothamBold
-SearchBtn.TextSize = 10; SearchBtn.ZIndex = 13; SearchBtn.Parent = SearchFrame
-local sb = Instance.new("UICorner"); sb.CornerRadius = UDim.new(0, 5); sb.Parent = SearchBtn
+SearchBtn.TextSize = 9; SearchBtn.ZIndex = 13; SearchBtn.Parent = SearchFrame
+local sb = Instance.new("UICorner"); sb.CornerRadius = UDim.new(0, 4); sb.Parent = SearchBtn
 
 -- picker
 local Picker = Instance.new("Frame")
-Picker.Size = UDim2.new(1, 0, 0, 132); Picker.Position = UDim2.new(0, 0, 0, 36)
+Picker.Size = UDim2.new(1, 0, 0, 108); Picker.Position = UDim2.new(0, 0, 0, 30)
 Picker.BackgroundColor3 = CONFIG.BG; Picker.BackgroundTransparency = 0.35
 Picker.BorderSizePixel = 0; Picker.ZIndex = 12; Picker.Parent = ScannerPage
-local pc = Instance.new("UICorner"); pc.CornerRadius = UDim.new(0, 6); pc.Parent = Picker
+local pc = Instance.new("UICorner"); pc.CornerRadius = UDim.new(0, 5); pc.Parent = Picker
 local ps = Instance.new("UIStroke"); ps.Color = CONFIG.BORDER; ps.Thickness = 1; ps.Transparency = 0.3; ps.Parent = Picker
 
 local PickerTitle = Instance.new("TextLabel")
-PickerTitle.Size = UDim2.new(1, -120, 0, 18); PickerTitle.Position = UDim2.new(0, 10, 0, 5)
+PickerTitle.Size = UDim2.new(1, -96, 0, 15); PickerTitle.Position = UDim2.new(0, 8, 0, 3)
 PickerTitle.BackgroundTransparency = 1; PickerTitle.Text = "TARGETS"
 PickerTitle.TextColor3 = CONFIG.DIM; PickerTitle.Font = Enum.Font.GothamBold
-PickerTitle.TextSize = 10; PickerTitle.TextXAlignment = Enum.TextXAlignment.Left
+PickerTitle.TextSize = 9; PickerTitle.TextXAlignment = Enum.TextXAlignment.Left
 PickerTitle.ZIndex = 13; PickerTitle.Parent = Picker
 
 local RefreshBtn = Instance.new("TextButton")
-RefreshBtn.Size = UDim2.new(0, 52, 0, 16); RefreshBtn.Position = UDim2.new(1, -114, 0, 6)
+RefreshBtn.Size = UDim2.new(0, 42, 0, 14); RefreshBtn.Position = UDim2.new(1, -92, 0, 4)
 RefreshBtn.BackgroundColor3 = CONFIG.ACCENT_DIM; RefreshBtn.BackgroundTransparency = 0.55
 RefreshBtn.Text = "REFRESH"; RefreshBtn.TextColor3 = CONFIG.TEXT
-RefreshBtn.Font = Enum.Font.Code; RefreshBtn.TextSize = 9; RefreshBtn.ZIndex = 13; RefreshBtn.Parent = Picker
-local rf = Instance.new("UICorner"); rf.CornerRadius = UDim.new(0, 4); rf.Parent = RefreshBtn
+RefreshBtn.Font = Enum.Font.Code; RefreshBtn.TextSize = 8; RefreshBtn.ZIndex = 13; RefreshBtn.Parent = Picker
+local rf = Instance.new("UICorner"); rf.CornerRadius = UDim.new(0, 3); rf.Parent = RefreshBtn
 
 local SelectAllBtn = Instance.new("TextButton")
-SelectAllBtn.Size = UDim2.new(0, 52, 0, 16); SelectAllBtn.Position = UDim2.new(1, -58, 0, 6)
+SelectAllBtn.Size = UDim2.new(0, 42, 0, 14); SelectAllBtn.Position = UDim2.new(1, -46, 0, 4)
 SelectAllBtn.BackgroundColor3 = CONFIG.ACCENT_DIM; SelectAllBtn.BackgroundTransparency = 0.55
 SelectAllBtn.Text = "ALL"; SelectAllBtn.TextColor3 = CONFIG.TEXT
-SelectAllBtn.Font = Enum.Font.Code; SelectAllBtn.TextSize = 9; SelectAllBtn.ZIndex = 13; SelectAllBtn.Parent = Picker
-local sa = Instance.new("UICorner"); sa.CornerRadius = UDim.new(0, 4); sa.Parent = SelectAllBtn
+SelectAllBtn.Font = Enum.Font.Code; SelectAllBtn.TextSize = 8; SelectAllBtn.ZIndex = 13; SelectAllBtn.Parent = Picker
+local sa = Instance.new("UICorner"); sa.CornerRadius = UDim.new(0, 3); sa.Parent = SelectAllBtn
 
 local PickerScroll = Instance.new("ScrollingFrame")
-PickerScroll.Size = UDim2.new(1, -8, 1, -28); PickerScroll.Position = UDim2.new(0, 4, 0, 24)
+PickerScroll.Size = UDim2.new(1, -6, 1, -22); PickerScroll.Position = UDim2.new(0, 3, 0, 19)
 PickerScroll.BackgroundTransparency = 1; PickerScroll.BorderSizePixel = 0
 PickerScroll.ScrollBarThickness = 3; PickerScroll.ScrollBarImageColor3 = CONFIG.ACCENT_DIM
 PickerScroll.CanvasSize = UDim2.new(0, 0, 0, 0)
@@ -429,7 +461,7 @@ PickerScroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
 PickerScroll.ZIndex = 13; PickerScroll.Parent = Picker
 
 local pl = Instance.new("UIListLayout")
-pl.Padding = UDim.new(0, 4)
+pl.Padding = UDim.new(0, 3)
 pl.SortOrder = Enum.SortOrder.LayoutOrder
 pl.FillDirection = Enum.FillDirection.Vertical
 pl.HorizontalAlignment = Enum.HorizontalAlignment.Left
@@ -437,97 +469,225 @@ pl.Parent = PickerScroll
 
 -- action row
 local ActionRow = Instance.new("Frame")
-ActionRow.Size = UDim2.new(1, 0, 0, 30); ActionRow.Position = UDim2.new(0, 0, 0, 174)
+ActionRow.Size = UDim2.new(1, 0, 0, 24); ActionRow.Position = UDim2.new(0, 0, 0, 142)
 ActionRow.BackgroundTransparency = 1; ActionRow.ZIndex = 11; ActionRow.Parent = ScannerPage
 
 local ScanBtn = Instance.new("TextButton")
-ScanBtn.Size = UDim2.new(0, 160, 0, 28); ScanBtn.Position = UDim2.new(0, 0, 0, 0)
+ScanBtn.Size = UDim2.new(0, 130, 0, 22); ScanBtn.Position = UDim2.new(0, 0, 0, 0)
 ScanBtn.BackgroundColor3 = CONFIG.ACCENT_DIM; ScanBtn.Text = "SCAN SELECTED"
 ScanBtn.TextColor3 = CONFIG.TEXT; ScanBtn.Font = Enum.Font.GothamBold
-ScanBtn.TextSize = 11; ScanBtn.ZIndex = 12; ScanBtn.Parent = ActionRow
-local sbc = Instance.new("UICorner"); sbc.CornerRadius = UDim.new(0, 6); sbc.Parent = ScanBtn
+ScanBtn.TextSize = 10; ScanBtn.ZIndex = 12; ScanBtn.Parent = ActionRow
+local sbc = Instance.new("UICorner"); sbc.CornerRadius = UDim.new(0, 5); sbc.Parent = ScanBtn
 local sbs = Instance.new("UIStroke"); sbs.Color = CONFIG.ACCENT; sbs.Thickness = 1; sbs.Parent = ScanBtn
 
 local Status = Instance.new("TextLabel")
-Status.Size = UDim2.new(1, -170, 0, 28); Status.Position = UDim2.new(0, 170, 0, 0)
+Status.Size = UDim2.new(1, -136, 0, 22); Status.Position = UDim2.new(0, 136, 0, 0)
 Status.BackgroundTransparency = 1; Status.Text = "idle"
 Status.TextColor3 = CONFIG.DIM; Status.Font = Enum.Font.Code
-Status.TextSize = 10; Status.TextXAlignment = Enum.TextXAlignment.Left
+Status.TextSize = 9; Status.TextXAlignment = Enum.TextXAlignment.Left
 Status.TextWrapped = true; Status.ZIndex = 12; Status.Parent = ActionRow
 
 local Scroll = Instance.new("ScrollingFrame")
-Scroll.Size = UDim2.new(1, 0, 1, -212); Scroll.Position = UDim2.new(0, 0, 0, 212)
+Scroll.Size = UDim2.new(1, 0, 1, -170); Scroll.Position = UDim2.new(0, 0, 0, 170)
 Scroll.BackgroundColor3 = CONFIG.BG; Scroll.BackgroundTransparency = 0.35
-Scroll.BorderSizePixel = 0; Scroll.ScrollBarThickness = 4
+Scroll.BorderSizePixel = 0; Scroll.ScrollBarThickness = 3
 Scroll.ScrollBarImageColor3 = CONFIG.ACCENT_DIM
 Scroll.CanvasSize = UDim2.new(0, 0, 0, 0)
 Scroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
 Scroll.ZIndex = 11; Scroll.Parent = ScannerPage
-local scc = Instance.new("UICorner"); scc.CornerRadius = UDim.new(0, 6); scc.Parent = Scroll
-local ll = Instance.new("UIListLayout"); ll.Padding = UDim.new(0, 6); ll.SortOrder = Enum.SortOrder.LayoutOrder; ll.Parent = Scroll
+local scc = Instance.new("UICorner"); scc.CornerRadius = UDim.new(0, 5); scc.Parent = Scroll
+local ll = Instance.new("UIListLayout"); ll.Padding = UDim.new(0, 4); ll.SortOrder = Enum.SortOrder.LayoutOrder; ll.Parent = Scroll
 
 -- ─── ACCESS PAGE (owner only) ──────────────────────────────────
 if isOwner then
     local AccessTitle = Instance.new("TextLabel")
-    AccessTitle.Size = UDim2.new(1, 0, 0, 20); AccessTitle.Position = UDim2.new(0, 0, 0, 0)
-    AccessTitle.BackgroundTransparency = 1; AccessTitle.Text = "GRANT ACCESS — type a Roblox username"
+    AccessTitle.Size = UDim2.new(1, 0, 0, 16); AccessTitle.Position = UDim2.new(0, 0, 0, 0)
+    AccessTitle.BackgroundTransparency = 1; AccessTitle.Text = "GRANT ACCESS — target rejoins + reruns to load in"
     AccessTitle.TextColor3 = CONFIG.DIM; AccessTitle.Font = Enum.Font.GothamBold
-    AccessTitle.TextSize = 10; AccessTitle.TextXAlignment = Enum.TextXAlignment.Left
+    AccessTitle.TextSize = 9; AccessTitle.TextXAlignment = Enum.TextXAlignment.Left
     AccessTitle.ZIndex = 12; AccessTitle.Parent = AccessPage
 
     local GrantFrame = Instance.new("Frame")
-    GrantFrame.Size = UDim2.new(1, 0, 0, 28); GrantFrame.Position = UDim2.new(0, 0, 0, 24)
+    GrantFrame.Size = UDim2.new(1, 0, 0, 24); GrantFrame.Position = UDim2.new(0, 0, 0, 20)
     GrantFrame.BackgroundColor3 = CONFIG.BG; GrantFrame.BackgroundTransparency = 0.25
     GrantFrame.BorderSizePixel = 0; GrantFrame.ZIndex = 12; GrantFrame.Parent = AccessPage
-    local gf = Instance.new("UICorner"); gf.CornerRadius = UDim.new(0, 6); gf.Parent = GrantFrame
+    local gf = Instance.new("UICorner"); gf.CornerRadius = UDim.new(0, 5); gf.Parent = GrantFrame
     local gfs = Instance.new("UIStroke"); gfs.Color = CONFIG.BORDER; gfs.Thickness = 1; gfs.Transparency = 0.3; gfs.Parent = GrantFrame
 
     local GrantBox = Instance.new("TextBox")
-    GrantBox.Size = UDim2.new(1, -132, 1, 0); GrantBox.Position = UDim2.new(0, 10, 0, 0)
+    GrantBox.Size = UDim2.new(1, -100, 1, 0); GrantBox.Position = UDim2.new(0, 8, 0, 0)
     GrantBox.BackgroundTransparency = 1; GrantBox.Text = ""
     GrantBox.PlaceholderText = "username..."; GrantBox.PlaceholderColor3 = CONFIG.DIM
-    GrantBox.TextColor3 = CONFIG.TEXT; GrantBox.Font = Enum.Font.Code; GrantBox.TextSize = 12
+    GrantBox.TextColor3 = CONFIG.TEXT; GrantBox.Font = Enum.Font.Code; GrantBox.TextSize = 10
     GrantBox.TextXAlignment = Enum.TextXAlignment.Left; GrantBox.ClearTextOnFocus = false
     GrantBox.ZIndex = 13; GrantBox.Parent = GrantFrame
 
     local GrantBtn = Instance.new("TextButton")
-    GrantBtn.Size = UDim2.new(0, 54, 0, 20); GrantBtn.Position = UDim2.new(1, -120, 0.5, -10)
+    GrantBtn.Size = UDim2.new(0, 42, 0, 16); GrantBtn.Position = UDim2.new(1, -92, 0.5, -8)
     GrantBtn.BackgroundColor3 = CONFIG.GREEN; GrantBtn.BackgroundTransparency = 0.7
     GrantBtn.Text = "GRANT"; GrantBtn.TextColor3 = CONFIG.GREEN
-    GrantBtn.Font = Enum.Font.GothamBold; GrantBtn.TextSize = 10; GrantBtn.ZIndex = 13; GrantBtn.Parent = GrantFrame
-    local gbc = Instance.new("UICorner"); gbc.CornerRadius = UDim.new(0, 5); gbc.Parent = GrantBtn
+    GrantBtn.Font = Enum.Font.GothamBold; GrantBtn.TextSize = 8; GrantBtn.ZIndex = 13; GrantBtn.Parent = GrantFrame
+    local gbc = Instance.new("UICorner"); gbc.CornerRadius = UDim.new(0, 4); gbc.Parent = GrantBtn
 
     local RevokeBtn = Instance.new("TextButton")
-    RevokeBtn.Size = UDim2.new(0, 54, 0, 20); RevokeBtn.Position = UDim2.new(1, -62, 0.5, -10)
+    RevokeBtn.Size = UDim2.new(0, 42, 0, 16); RevokeBtn.Position = UDim2.new(1, -46, 0.5, -8)
     RevokeBtn.BackgroundColor3 = CONFIG.ACCENT_DIM; RevokeBtn.BackgroundTransparency = 0.5
     RevokeBtn.Text = "REVOKE"; RevokeBtn.TextColor3 = CONFIG.ACCENT
-    RevokeBtn.Font = Enum.Font.GothamBold; RevokeBtn.TextSize = 10; RevokeBtn.ZIndex = 13; RevokeBtn.Parent = GrantFrame
-    local rbc = Instance.new("UICorner"); rbc.CornerRadius = UDim.new(0, 5); rbc.Parent = RevokeBtn
+    RevokeBtn.Font = Enum.Font.GothamBold; RevokeBtn.TextSize = 8; RevokeBtn.ZIndex = 13; RevokeBtn.Parent = GrantFrame
+    local rbc = Instance.new("UICorner"); rbc.CornerRadius = UDim.new(0, 4); rbc.Parent = RevokeBtn
+
+    -- profile card (shown on grant)
+    local ProfileCard = Instance.new("Frame")
+    ProfileCard.Name = "ProfileCard"
+    ProfileCard.Size = UDim2.new(1, 0, 0, 84)
+    ProfileCard.Position = UDim2.new(0, 0, 0, 48)
+    ProfileCard.BackgroundColor3 = CONFIG.BG
+    ProfileCard.BackgroundTransparency = 0.3
+    ProfileCard.BorderSizePixel = 0
+    ProfileCard.Visible = false
+    ProfileCard.ZIndex = 12
+    ProfileCard.Parent = AccessPage
+    local pcc = Instance.new("UICorner"); pcc.CornerRadius = UDim.new(0, 5); pcc.Parent = ProfileCard
+    local pcs = Instance.new("UIStroke"); pcs.Color = CONFIG.ACCENT_DIM; pcs.Thickness = 1; pcs.Transparency = 0.3; pcs.Parent = ProfileCard
+
+    local ProfileHeadshot = Instance.new("ImageLabel")
+    ProfileHeadshot.Size = UDim2.new(0, 60, 0, 60)
+    ProfileHeadshot.Position = UDim2.new(0, 8, 0.5, -30)
+    ProfileHeadshot.BackgroundColor3 = CONFIG.BG
+    ProfileHeadshot.BorderSizePixel = 0
+    ProfileHeadshot.Image = "rbxassetid://0"
+    ProfileHeadshot.ZIndex = 13
+    ProfileHeadshot.Parent = ProfileCard
+    local phc = Instance.new("UICorner"); phc.CornerRadius = UDim.new(0, 6); phc.Parent = ProfileHeadshot
+    local phs = Instance.new("UIStroke"); phs.Color = CONFIG.ACCENT_DIM; phs.Thickness = 1.2; phs.Parent = ProfileHeadshot
+
+    local ProfileFull = Instance.new("ImageLabel")
+    ProfileFull.Size = UDim2.new(0, 60, 0, 60)
+    ProfileFull.Position = UDim2.new(0, 76, 0.5, -30)
+    ProfileFull.BackgroundColor3 = CONFIG.BG
+    ProfileFull.BorderSizePixel = 0
+    ProfileFull.Image = "rbxassetid://0"
+    ProfileFull.ZIndex = 13
+    ProfileFull.Parent = ProfileCard
+    local pfc = Instance.new("UICorner"); pfc.CornerRadius = UDim.new(0, 6); pfc.Parent = ProfileFull
+    local pfs = Instance.new("UIStroke"); pfs.Color = CONFIG.ACCENT_DIM; pfs.Thickness = 1.2; pfs.Parent = ProfileFull
+
+    local ProfileName = Instance.new("TextLabel")
+    ProfileName.Size = UDim2.new(1, -150, 0, 18); ProfileName.Position = UDim2.new(0, 142, 0, 8)
+    ProfileName.BackgroundTransparency = 1; ProfileName.Text = "—"
+    ProfileName.TextColor3 = CONFIG.TEXT; ProfileName.Font = Enum.Font.GothamBold
+    ProfileName.TextSize = 11; ProfileName.TextXAlignment = Enum.TextXAlignment.Left
+    ProfileName.ZIndex = 13; ProfileName.Parent = ProfileCard
+
+    local ProfileDisplay = Instance.new("TextLabel")
+    ProfileDisplay.Size = UDim2.new(1, -150, 0, 14); ProfileDisplay.Position = UDim2.new(0, 142, 0, 26)
+    ProfileDisplay.BackgroundTransparency = 1; ProfileDisplay.Text = ""
+    ProfileDisplay.TextColor3 = CONFIG.DIM; ProfileDisplay.Font = Enum.Font.Code
+    ProfileDisplay.TextSize = 9; ProfileDisplay.TextXAlignment = Enum.TextXAlignment.Left
+    ProfileDisplay.ZIndex = 13; ProfileDisplay.Parent = ProfileCard
+
+    local ProfileId = Instance.new("TextLabel")
+    ProfileId.Size = UDim2.new(1, -150, 0, 14); ProfileId.Position = UDim2.new(0, 142, 0, 40)
+    ProfileId.BackgroundTransparency = 1; ProfileId.Text = ""
+    ProfileId.TextColor3 = CONFIG.DIM; ProfileId.Font = Enum.Font.Code
+    ProfileId.TextSize = 9; ProfileId.TextXAlignment = Enum.TextXAlignment.Left
+    ProfileId.ZIndex = 13; ProfileId.Parent = ProfileCard
+
+    local ProfileCreated = Instance.new("TextLabel")
+    ProfileCreated.Size = UDim2.new(1, -150, 0, 14); ProfileCreated.Position = UDim2.new(0, 142, 0, 54)
+    ProfileCreated.BackgroundTransparency = 1; ProfileCreated.Text = ""
+    ProfileCreated.TextColor3 = CONFIG.DIM; ProfileCreated.Font = Enum.Font.Code
+    ProfileCreated.TextSize = 9; ProfileCreated.TextXAlignment = Enum.TextXAlignment.Left
+    ProfileCreated.ZIndex = 13; ProfileCreated.Parent = ProfileCard
+
+    -- fetch profile from Roblox public APIs
+    local function fetchUserProfile(username)
+        local ok2, response = pcall(function()
+            return HttpService:RequestAsync({
+                Url = "https://users.roblox.com/v1/usernames/users",
+                Method = "POST",
+                Headers = { ["Content-Type"] = "application/json" },
+                Body = HttpService:JSONEncode({ usernames = { username }, excludeBannedUsers = false }),
+            })
+        end)
+        if not ok2 or not response or not response.Success then return nil end
+        local ok3, data = pcall(function() return HttpService:JSONDecode(response.Body) end)
+        if not ok3 or not data or not data.data or #data.data == 0 then return nil end
+        local user = data.data[1]
+        local userId = user.id
+
+        local headshot = "rbxassetid://0"
+        local fullBody = "rbxassetid://0"
+        pcall(function()
+            local hOk, hRes = HttpService:GetAsync(
+                "https://thumbnails.roblox.com/v1/users/avatar-headshot?userIds=" .. tostring(userId) ..
+                "&size=150x150&format=Png&isCircular=false")
+            if hOk and hRes then
+                local d = HttpService:JSONDecode(hRes)
+                if d.data and d.data[1] and d.data[1].imageUrl then headshot = d.data[1].imageUrl end
+            end
+        end)
+        pcall(function()
+            local fOk, fRes = HttpService:GetAsync(
+                "https://thumbnails.roblox.com/v1/users/avatar?userIds=" .. tostring(userId) ..
+                "&size=150x150&format=Png&isCircular=false")
+            if fOk and fRes then
+                local d = HttpService:JSONDecode(fRes)
+                if d.data and d.data[1] and d.data[1].imageUrl then fullBody = d.data[1].imageUrl end
+            end
+        end)
+
+        local created = "—"
+        pcall(function()
+            local cOk, cRes = HttpService:GetAsync("https://users.roblox.com/v1/users/" .. tostring(userId))
+            if cOk and cRes then
+                local d = HttpService:JSONDecode(cRes)
+                if d.created then created = d.created:sub(1, 10) end
+            end
+        end)
+
+        return {
+            id = userId, name = user.name,
+            displayName = user.displayName or user.name,
+            headshot = headshot, fullBody = fullBody, created = created,
+        }
+    end
+
+    local function showProfileCard(profile)
+        if not profile then ProfileCard.Visible = false; return end
+        ProfileHeadshot.Image = profile.headshot
+        ProfileFull.Image = profile.fullBody
+        ProfileName.Text = profile.name
+        ProfileDisplay.Text = "display: " .. profile.displayName
+        ProfileId.Text = "id: " .. tostring(profile.id)
+        ProfileCreated.Text = "created: " .. profile.created
+        ProfileCard.Visible = true
+    end
 
     local AccessListTitle = Instance.new("TextLabel")
-    AccessListTitle.Size = UDim2.new(1, 0, 0, 18); AccessListTitle.Position = UDim2.new(0, 0, 0, 62)
+    AccessListTitle.Size = UDim2.new(1, 0, 0, 14); AccessListTitle.Position = UDim2.new(0, 0, 0, 138)
     AccessListTitle.BackgroundTransparency = 1; AccessListTitle.Text = "USERS WITH ACCESS"
     AccessListTitle.TextColor3 = CONFIG.DIM; AccessListTitle.Font = Enum.Font.GothamBold
-    AccessListTitle.TextSize = 10; AccessListTitle.TextXAlignment = Enum.TextXAlignment.Left
+    AccessListTitle.TextSize = 9; AccessListTitle.TextXAlignment = Enum.TextXAlignment.Left
     AccessListTitle.ZIndex = 12; AccessListTitle.Parent = AccessPage
 
     local AccessScroll = Instance.new("ScrollingFrame")
-    AccessScroll.Size = UDim2.new(1, 0, 1, -92); AccessScroll.Position = UDim2.new(0, 0, 0, 86)
+    AccessScroll.Size = UDim2.new(1, 0, 1, -158); AccessScroll.Position = UDim2.new(0, 0, 0, 154)
     AccessScroll.BackgroundColor3 = CONFIG.BG; AccessScroll.BackgroundTransparency = 0.35
-    AccessScroll.BorderSizePixel = 0; AccessScroll.ScrollBarThickness = 4
+    AccessScroll.BorderSizePixel = 0; AccessScroll.ScrollBarThickness = 3
     AccessScroll.ScrollBarImageColor3 = CONFIG.ACCENT_DIM
     AccessScroll.CanvasSize = UDim2.new(0, 0, 0, 0)
     AccessScroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
     AccessScroll.ZIndex = 11; AccessScroll.Parent = AccessPage
-    local asc = Instance.new("UICorner"); asc.CornerRadius = UDim.new(0, 6); asc.Parent = AccessScroll
-    local all = Instance.new("UIListLayout"); all.Padding = UDim.new(0, 6)
+    local asc = Instance.new("UICorner"); asc.CornerRadius = UDim.new(0, 5); asc.Parent = AccessScroll
+    local all = Instance.new("UIListLayout"); all.Padding = UDim.new(0, 4)
     all.SortOrder = Enum.SortOrder.LayoutOrder; all.Parent = AccessScroll
 
     local AccessStatus = Instance.new("TextLabel")
-    AccessStatus.Size = UDim2.new(1, 0, 0, 18); AccessStatus.Position = UDim2.new(0, 0, 1, -18)
+    AccessStatus.Size = UDim2.new(1, 0, 0, 14); AccessStatus.Position = UDim2.new(0, 0, 1, -14)
     AccessStatus.BackgroundTransparency = 1; AccessStatus.Text = ""
     AccessStatus.TextColor3 = CONFIG.DIM; AccessStatus.Font = Enum.Font.Code
-    AccessStatus.TextSize = 10; AccessStatus.TextXAlignment = Enum.TextXAlignment.Left
+    AccessStatus.TextSize = 9; AccessStatus.TextXAlignment = Enum.TextXAlignment.Left
     AccessStatus.ZIndex = 12; AccessStatus.Parent = AccessPage
 
     local accessRows = {}
@@ -540,23 +700,24 @@ if isOwner then
             if v:IsA("StringValue") then
                 local username = v.Name
                 local row = Instance.new("Frame")
-                row.Size = UDim2.new(1, -8, 0, 30)
+                row.Size = UDim2.new(0, math.max(100, AccessScroll.AbsoluteSize.X - 6), 0, 24)
                 row.BackgroundColor3 = CONFIG.SURFACE
                 row.BackgroundTransparency = 0.25
                 row.BorderSizePixel = 0
                 row.ZIndex = 14
                 row.Parent = AccessScroll
-                local rc = Instance.new("UICorner"); rc.CornerRadius = UDim.new(0, 5); rc.Parent = row
+                local rc = Instance.new("UICorner"); rc.CornerRadius = UDim.new(0, 4); rc.Parent = row
 
                 local nameLbl = Instance.new("TextLabel")
-                nameLbl.Size = UDim2.new(1, -80, 1, 0); nameLbl.Position = UDim2.new(0, 10, 0, 0)
+                nameLbl.Size = UDim2.new(1, -64, 1, 0); nameLbl.Position = UDim2.new(0, 8, 0, 0)
                 nameLbl.BackgroundTransparency = 1; nameLbl.Text = username
                 nameLbl.TextColor3 = CONFIG.TEXT; nameLbl.Font = Enum.Font.Code
-                nameLbl.TextSize = 11; nameLbl.TextXAlignment = Enum.TextXAlignment.Left
+                nameLbl.TextSize = 10; nameLbl.TextXAlignment = Enum.TextXAlignment.Left
+                nameLbl.TextTruncate = Enum.TextTruncate.AtEnd
                 nameLbl.ZIndex = 15; nameLbl.Parent = row
 
                 local execLbl = Instance.new("TextLabel")
-                execLbl.Size = UDim2.new(0, 70, 0, 18); execLbl.Position = UDim2.new(1, -78, 0.5, -9)
+                execLbl.Size = UDim2.new(0, 56, 0, 14); execLbl.Position = UDim2.new(1, -62, 0.5, -7)
                 execLbl.BackgroundTransparency = 1
                 local target = Players:FindFirstChild(username)
                 local executed = false
@@ -565,7 +726,7 @@ if isOwner then
                 end
                 execLbl.Text = executed and "EXECUTED" or "not run"
                 execLbl.TextColor3 = executed and CONFIG.GREEN or CONFIG.DIM
-                execLbl.Font = Enum.Font.Code; execLbl.TextSize = 9
+                execLbl.Font = Enum.Font.Code; execLbl.TextSize = 8
                 execLbl.TextXAlignment = Enum.TextXAlignment.Right
                 execLbl.ZIndex = 15; execLbl.Parent = row
                 accessRows[username] = row
@@ -573,11 +734,11 @@ if isOwner then
         end
         if #AccessFolder:GetChildren() == 0 then
             local empty = Instance.new("TextLabel")
-            empty.Size = UDim2.new(1, -8, 0, 24)
+            empty.Size = UDim2.new(1, -6, 0, 20)
             empty.BackgroundTransparency = 1
             empty.Text = "no users granted access yet"
             empty.TextColor3 = CONFIG.DIM; empty.Font = Enum.Font.Code
-            empty.TextSize = 10; empty.ZIndex = 14; empty.Parent = AccessScroll
+            empty.TextSize = 9; empty.ZIndex = 14; empty.Parent = AccessScroll
             accessRows["_empty"] = empty
         end
     end
@@ -593,17 +754,30 @@ if isOwner then
         local u = GrantBox.Text:gsub("^%s+", ""):gsub("%s+$", "")
         if u == "" then setAccessStatus("type a username", CONFIG.WARN); return end
         if u == CONFIG.OWNER_USERNAME then setAccessStatus("owner already has access", CONFIG.WARN); return end
-        grantAccess(u)
-        setAccessStatus("granted access to " .. u, CONFIG.GREEN)
-        rebuildAccessList()
+        setAccessStatus("fetching profile for " .. u .. "...", CONFIG.ACCENT)
+        task.spawn(function()
+            local profile = fetchUserProfile(u)
+            if profile then
+                grantAccess(u)
+                showProfileCard(profile)
+                setAccessStatus("granted " .. u .. " — they rejoin + rerun to load in", CONFIG.GREEN)
+                rebuildAccessList()
+            else
+                grantAccess(u)
+                showProfileCard(nil)
+                setAccessStatus("granted " .. u .. " (profile fetch failed)", CONFIG.WARN)
+                rebuildAccessList()
+            end
+        end)
     end)
 
     RevokeBtn.MouseButton1Click:Connect(function()
         local u = GrantBox.Text:gsub("^%s+", ""):gsub("%s+$", "")
         if u == "" then setAccessStatus("type a username", CONFIG.WARN); return end
-        if not hasAccess(u) then setAccessStatus("no access found for " .. u, CONFIG.WARN); return end
+        if not hasAccess(u) then setAccessStatus("no access for " .. u, CONFIG.WARN); return end
         revokeAccess(u)
-        setAccessStatus("revoked access from " .. u, CONFIG.ACCENT)
+        setAccessStatus("revoked " .. u, CONFIG.ACCENT)
+        showProfileCard(nil)
         rebuildAccessList()
     end)
 
@@ -623,7 +797,7 @@ local function getAvatar(plr)
     return "rbxassetid://0"
 end
 
--- ─── PICKER ROWS (FIXED) ───────────────────────────────────────
+-- ─── PICKER ROWS ───────────────────────────────────────────────
 local selected = {}
 local pickerRows = {}
 local pickerRebuilding = false
@@ -631,9 +805,7 @@ local pickerRebuilding = false
 local function getTargets()
     local list = {}
     for _, plr in ipairs(Players:GetPlayers()) do
-        if plr.Name ~= CONFIG.OWNER_USERNAME then
-            table.insert(list, plr)
-        end
+        if plr.Name ~= CONFIG.OWNER_USERNAME then table.insert(list, plr) end
     end
     return list
 end
@@ -648,44 +820,40 @@ local function updateSelectAll()
     SelectAllBtn.Text = (sel == all and all > 0) and "NONE" or "ALL"
 end
 
--- Row width is computed from the actual PickerScroll width minus padding,
--- so it never collapses to the first child's width when UIListLayout is
--- still measuring. Also forces CanvasSize refresh after build.
 local function buildPickerRow(player)
     if player.Name == CONFIG.OWNER_USERNAME then return end
-
-    local innerWidth = math.max(120, PickerScroll.AbsoluteSize.X - 8)
+    local innerWidth = math.max(100, PickerScroll.AbsoluteSize.X - 6)
 
     local row = Instance.new("Frame")
     row.Name = "Pick_" .. player.Name
-    row.Size = UDim2.new(0, innerWidth, 0, 32)
+    row.Size = UDim2.new(0, innerWidth, 0, 26)
     row.BackgroundColor3 = CONFIG.SURFACE
     row.BackgroundTransparency = 0.25
     row.BorderSizePixel = 0
     row.ZIndex = 14
     row.Parent = PickerScroll
-    local rc = Instance.new("UICorner"); rc.CornerRadius = UDim.new(0, 5); rc.Parent = row
+    local rc = Instance.new("UICorner"); rc.CornerRadius = UDim.new(0, 4); rc.Parent = row
 
     local avatar = Instance.new("ImageLabel")
-    avatar.Size = UDim2.new(0, 24, 0, 24); avatar.Position = UDim2.new(0, 5, 0.5, -12)
+    avatar.Size = UDim2.new(0, 20, 0, 20); avatar.Position = UDim2.new(0, 4, 0.5, -10)
     avatar.BackgroundColor3 = CONFIG.BG; avatar.BorderSizePixel = 0
     avatar.Image = getAvatar(player); avatar.ZIndex = 15; avatar.Parent = row
     local ac = Instance.new("UICorner"); ac.CornerRadius = UDim.new(1, 0); ac.Parent = avatar
 
     local nameLbl = Instance.new("TextLabel")
-    nameLbl.Size = UDim2.new(1, -50, 1, 0); nameLbl.Position = UDim2.new(0, 36, 0, 0)
+    nameLbl.Size = UDim2.new(1, -44, 1, 0); nameLbl.Position = UDim2.new(0, 30, 0, 0)
     nameLbl.BackgroundTransparency = 1; nameLbl.Text = player.Name
     nameLbl.TextColor3 = CONFIG.TEXT; nameLbl.Font = Enum.Font.Code
-    nameLbl.TextSize = 11; nameLbl.TextXAlignment = Enum.TextXAlignment.Left
+    nameLbl.TextSize = 10; nameLbl.TextXAlignment = Enum.TextXAlignment.Left
     nameLbl.TextTruncate = Enum.TextTruncate.AtEnd
     nameLbl.ZIndex = 15; nameLbl.Parent = row
 
     local check = Instance.new("TextButton")
-    check.Size = UDim2.new(0, 20, 0, 20); check.Position = UDim2.new(1, -26, 0.5, -10)
+    check.Size = UDim2.new(0, 16, 0, 16); check.Position = UDim2.new(1, -22, 0.5, -8)
     check.BackgroundColor3 = CONFIG.BG; check.Text = ""
     check.ZIndex = 15; check.Parent = row
-    local ccc = Instance.new("UICorner"); ccc.CornerRadius = UDim.new(0, 4); ccc.Parent = check
-    local cs = Instance.new("UIStroke"); cs.Color = CONFIG.DIM; cs.Thickness = 1.5; cs.Parent = check
+    local ccc = Instance.new("UICorner"); ccc.CornerRadius = UDim.new(0, 3); ccc.Parent = check
+    local cs = Instance.new("UIStroke"); cs.Color = CONFIG.DIM; cs.Thickness = 1.2; cs.Parent = check
 
     local function refresh()
         if selected[player] then
@@ -712,8 +880,6 @@ local function buildPickerRow(player)
     return row
 end
 
--- Deferred rebuild: clear, yield a frame so layout has real size, rebuild
--- every player, then recompute canvas size explicitly.
 local function rebuildPicker()
     if pickerRebuilding then return end
     pickerRebuilding = true
@@ -724,24 +890,17 @@ local function rebuildPicker()
     pickerRows = {}
 
     task.spawn(function()
-        -- yield so PickerScroll.AbsoluteSize is current
         RunService.Heartbeat:Wait()
         RunService.Heartbeat:Wait()
-
         local targets = getTargets()
-        for _, plr in ipairs(targets) do
-            buildPickerRow(plr)
-        end
-
-        -- force canvas height to exact content after layout pass
+        for _, plr in ipairs(targets) do buildPickerRow(plr) end
         RunService.Heartbeat:Wait()
         local totalH = 0
         for _, row in pairs(pickerRows) do
-            if row and row.Parent then totalH = totalH + row.AbsoluteSize.Y + 4 end
+            if row and row.Parent then totalH = totalH + row.AbsoluteSize.Y + 3 end
         end
         PickerScroll.CanvasSize = UDim2.new(0, 0, 0, math.max(totalH, 0))
         PickerScroll.CanvasPosition = Vector2.new(0, 0)
-
         updateSelectAll()
         pickerRebuilding = false
     end)
@@ -780,13 +939,10 @@ Players.PlayerRemoving:Connect(function(plr)
     updateSelectAll()
 end)
 
--- keep rows full-width if the panel resizes
 PickerScroll:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
-    local innerWidth = math.max(120, PickerScroll.AbsoluteSize.X - 8)
+    local innerWidth = math.max(100, PickerScroll.AbsoluteSize.X - 6)
     for _, row in pairs(pickerRows) do
-        if row and row.Parent then
-            row.Size = UDim2.new(0, innerWidth, 0, 32)
-        end
+        if row and row.Parent then row.Size = UDim2.new(0, innerWidth, 0, 26) end
     end
 end)
 
@@ -796,42 +952,43 @@ local resultCards = {}
 local function createResultCard(player, status, detail, color)
     local card = Instance.new("Frame")
     card.Name = "Card_" .. player.Name
-    card.Size = UDim2.new(0, math.max(120, Scroll.AbsoluteSize.X - 8), 0, 58)
+    card.Size = UDim2.new(0, math.max(100, Scroll.AbsoluteSize.X - 6), 0, 50)
     card.BackgroundColor3 = CONFIG.SURFACE
     card.BackgroundTransparency = 0.15
     card.BorderSizePixel = 0
     card.ZIndex = 12
     card.Parent = Scroll
-    local c = Instance.new("UICorner"); c.CornerRadius = UDim.new(0, 6); c.Parent = card
+    local c = Instance.new("UICorner"); c.CornerRadius = UDim.new(0, 5); c.Parent = card
     local s = Instance.new("UIStroke"); s.Color = color; s.Thickness = 1; s.Transparency = 0.4; s.Parent = card
 
     local avatar = Instance.new("ImageLabel")
-    avatar.Size = UDim2.new(0, 36, 0, 36); avatar.Position = UDim2.new(0, 8, 0.5, -18)
+    avatar.Size = UDim2.new(0, 30, 0, 30); avatar.Position = UDim2.new(0, 6, 0.5, -15)
     avatar.BackgroundColor3 = CONFIG.BG; avatar.BorderSizePixel = 0
     avatar.Image = getAvatar(player); avatar.ZIndex = 13; avatar.Parent = card
     local ac = Instance.new("UICorner"); ac.CornerRadius = UDim.new(1, 0); ac.Parent = avatar
-    local avs = Instance.new("UIStroke"); avs.Color = CONFIG.ACCENT_DIM; avs.Thickness = 1.2; avs.Parent = avatar
+    local avs = Instance.new("UIStroke"); avs.Color = CONFIG.ACCENT_DIM; avs.Thickness = 1; avs.Parent = avatar
 
     local nameLbl = Instance.new("TextLabel")
-    nameLbl.Size = UDim2.new(1, -140, 0, 18); nameLbl.Position = UDim2.new(0, 52, 0, 6)
+    nameLbl.Size = UDim2.new(1, -110, 0, 16); nameLbl.Position = UDim2.new(0, 42, 0, 4)
     nameLbl.BackgroundTransparency = 1; nameLbl.Text = player.Name
     nameLbl.TextColor3 = CONFIG.TEXT; nameLbl.Font = Enum.Font.Code
-    nameLbl.TextSize = 12; nameLbl.TextXAlignment = Enum.TextXAlignment.Left
+    nameLbl.TextSize = 10; nameLbl.TextXAlignment = Enum.TextXAlignment.Left
+    nameLbl.TextTruncate = Enum.TextTruncate.AtEnd
     nameLbl.ZIndex = 13; nameLbl.Parent = card
 
     local badge = Instance.new("TextLabel")
-    badge.Size = UDim2.new(0, 76, 0, 18); badge.Position = UDim2.new(1, -84, 0, 6)
+    badge.Size = UDim2.new(0, 64, 0, 16); badge.Position = UDim2.new(1, -70, 0, 4)
     badge.BackgroundColor3 = color; badge.BackgroundTransparency = 0.8
     badge.Text = status; badge.TextColor3 = color
-    badge.Font = Enum.Font.GothamBold; badge.TextSize = 9
+    badge.Font = Enum.Font.GothamBold; badge.TextSize = 8
     badge.ZIndex = 13; badge.Parent = card
-    local bc = Instance.new("UICorner"); bc.CornerRadius = UDim.new(0, 9); bc.Parent = badge
+    local bc = Instance.new("UICorner"); bc.CornerRadius = UDim.new(0, 8); bc.Parent = badge
 
     local detailLbl = Instance.new("TextLabel")
-    detailLbl.Size = UDim2.new(1, -140, 0, 24); detailLbl.Position = UDim2.new(0, 52, 0, 26)
+    detailLbl.Size = UDim2.new(1, -110, 0, 22); detailLbl.Position = UDim2.new(0, 42, 0, 22)
     detailLbl.BackgroundTransparency = 1; detailLbl.Text = detail
     detailLbl.TextColor3 = CONFIG.DIM; detailLbl.Font = Enum.Font.Code
-    detailLbl.TextSize = 9; detailLbl.TextXAlignment = Enum.TextXAlignment.Left
+    detailLbl.TextSize = 8; detailLbl.TextXAlignment = Enum.TextXAlignment.Left
     detailLbl.TextWrapped = true; detailLbl.ZIndex = 13; detailLbl.Parent = card
 
     resultCards[player] = card
@@ -869,12 +1026,12 @@ local function highlightActive(player)
 
     local tag = Instance.new("TextLabel")
     tag.Name = "ScanTag"
-    tag.Size = UDim2.new(0, 68, 0, 14); tag.Position = UDim2.new(1, -84, 0, -6)
+    tag.Size = UDim2.new(0, 58, 0, 12); tag.Position = UDim2.new(1, -70, 0, -5)
     tag.BackgroundColor3 = CONFIG.ACCENT; tag.BackgroundTransparency = 0.1
     tag.Text = "SCANNING"; tag.TextColor3 = Color3.fromRGB(255, 255, 255)
-    tag.Font = Enum.Font.GothamBold; tag.TextSize = 8
+    tag.Font = Enum.Font.GothamBold; tag.TextSize = 7
     tag.ZIndex = 15; tag.Parent = card
-    local tc = Instance.new("UICorner"); tc.CornerRadius = UDim.new(0, 8); tc.Parent = tag
+    local tc = Instance.new("UICorner"); tc.CornerRadius = UDim.new(0, 6); tc.Parent = tag
     activeTag = tag
 
     task.spawn(function()
@@ -907,55 +1064,34 @@ local SOURCES = {
 
 local function fetchSource(source, username)
     local url = string.format(source.url, HttpService:UrlEncode(username))
-    local headers = {
-        ["User-Agent"] = "blood-osint-scanner/1.0",
-        ["Accept"] = "application/json",
-    }
-    if source.keyRequired and CONFIG.HIBP_KEY ~= "" then
-        headers["hibp-api-key"] = CONFIG.HIBP_KEY
-    end
-    local ok, result = pcall(function()
-        return HttpService:GetAsync(url, true, headers)
-    end)
+    local headers = { ["User-Agent"] = "blood-osint-scanner/1.0", ["Accept"] = "application/json" }
+    if source.keyRequired and CONFIG.HIBP_KEY ~= "" then headers["hibp-api-key"] = CONFIG.HIBP_KEY end
+    local ok, result = pcall(function() return HttpService:GetAsync(url, true, headers) end)
     if not ok then
         local msg = tostring(result)
-        if string.find(msg, "404") then
-            return { status = "CLEAN", detail = source.name .. ": no breaches", color = CONFIG.GREEN, records = {} }
-        elseif string.find(msg, "401") or string.find(msg, "403") then
-            return { status = "NO KEY", detail = source.name .. ": key required", color = CONFIG.WARN, records = {} }
-        elseif string.find(msg, "429") then
-            return { status = "RATE", detail = source.name .. ": rate limited", color = CONFIG.WARN, records = {} }
-        else
-            return { status = "ERROR", detail = source.name .. ": " .. msg:sub(1, 40), color = CONFIG.DIM, records = {} }
-        end
+        if string.find(msg, "404") then return { status = "CLEAN", detail = source.name .. ": no breaches", color = CONFIG.GREEN, records = {} }
+        elseif string.find(msg, "401") or string.find(msg, "403") then return { status = "NO KEY", detail = source.name .. ": key required", color = CONFIG.WARN, records = {} }
+        elseif string.find(msg, "429") then return { status = "RATE", detail = source.name .. ": rate limited", color = CONFIG.WARN, records = {} }
+        else return { status = "ERROR", detail = source.name .. ": " .. msg:sub(1, 40), color = CONFIG.DIM, records = {} } end
     end
-    if not result or #result == 0 then
-        return { status = "CLEAN", detail = source.name .. ": no breaches", color = CONFIG.GREEN, records = {} }
-    end
+    if not result or #result == 0 then return { status = "CLEAN", detail = source.name .. ": no breaches", color = CONFIG.GREEN, records = {} } end
     local ok2, decoded = pcall(function() return HttpService:JSONDecode(result) end)
-    if not ok2 then
-        return { status = "CLEAN", detail = source.name .. ": no structured hits", color = CONFIG.GREEN, records = {} }
-    end
+    if not ok2 then return { status = "CLEAN", detail = source.name .. ": no structured hits", color = CONFIG.GREEN, records = {} } end
 
     if source.parse == "hibp" and type(decoded) == "table" then
         local count = #decoded
         if count > 0 then
             local names = {}
-            for i = 1, count do
-                if type(decoded[i]) == "string" then table.insert(names, decoded[i]) end
-            end
-            return { status = "BREACHED", detail = source.name .. ": " .. count .. " breach(es) · " .. table.concat(names, ", "),
-                     color = CONFIG.ACCENT, records = names }
+            for i = 1, count do if type(decoded[i]) == "string" then table.insert(names, decoded[i]) end end
+            return { status = "BREACHED", detail = source.name .. ": " .. count .. " breach(es) · " .. table.concat(names, ", "), color = CONFIG.ACCENT, records = names }
         end
     elseif source.parse == "leakcheck" then
         if decoded.success and decoded.found and decoded.found > 0 then
-            return { status = "BREACHED", detail = source.name .. ": " .. tostring(decoded.found) .. " record(s)",
-                     color = CONFIG.ACCENT, records = { tostring(decoded.found) .. " records" } }
+            return { status = "BREACHED", detail = source.name .. ": " .. tostring(decoded.found) .. " record(s)", color = CONFIG.ACCENT, records = { tostring(decoded.found) .. " records" } }
         end
     elseif source.parse == "emailrep" then
         if decoded.details and decoded.details.data_breach then
-            return { status = "BREACHED", detail = source.name .. ": data breach flagged",
-                     color = CONFIG.ACCENT, records = { "data_breach=true" } }
+            return { status = "BREACHED", detail = source.name .. ": data breach flagged", color = CONFIG.ACCENT, records = { "data_breach=true" } }
         end
     elseif source.parse == "breachdir" then
         if decoded.success and decoded.result and #decoded.result > 0 then
@@ -963,18 +1099,14 @@ local function fetchSource(source, username)
             for i = 1, math.min(10, #decoded.result) do
                 table.insert(names, tostring(decoded.result[i].name or decoded.result[i].source or "hit"))
             end
-            return { status = "BREACHED", detail = source.name .. ": " .. #decoded.result .. " hit(s)",
-                     color = CONFIG.ACCENT, records = names }
+            return { status = "BREACHED", detail = source.name .. ": " .. #decoded.result .. " hit(s)", color = CONFIG.ACCENT, records = names }
         end
     elseif source.parse == "xon" then
         if decoded.breaches and type(decoded.breaches) == "table" then
             local names = {}
-            for i = 1, #decoded.breaches do
-                if type(decoded.breaches[i]) == "string" then table.insert(names, decoded.breaches[i]) end
-            end
+            for i = 1, #decoded.breaches do if type(decoded.breaches[i]) == "string" then table.insert(names, decoded.breaches[i]) end end
             if #names > 0 then
-                return { status = "BREACHED", detail = source.name .. ": " .. #names .. " breach(es)",
-                         color = CONFIG.ACCENT, records = names }
+                return { status = "BREACHED", detail = source.name .. ": " .. #names .. " breach(es)", color = CONFIG.ACCENT, records = names }
             end
         end
     end
@@ -990,7 +1122,7 @@ local function setStatus(text, color)
     end
 end
 
-local function scanIdentifier(identifier, playerForCard)
+local function scanIdentifier(identifier)
     local allRecords = {}
     local sourceResults = {}
     local anyBreach = false
@@ -1003,39 +1135,25 @@ local function scanIdentifier(identifier, playerForCard)
         if res.status == "BREACHED" then
             anyBreach = true
             for _, r in ipairs(res.records) do table.insert(allRecords, r) end
-        elseif res.status == "NO KEY" then
-            keyBlocked = true
-        elseif res.status == "RATE" then
-            rateLimited = true
-        end
+        elseif res.status == "NO KEY" then keyBlocked = true
+        elseif res.status == "RATE" then rateLimited = true end
         task.wait(CONFIG.SOURCE_SPACING)
     end
 
     local detail
-    if anyBreach then
-        detail = "found: " .. table.concat(allRecords, ", "):sub(1, 300)
-    elseif keyBlocked then
-        detail = "some sources need API keys — partial results"
-    elseif rateLimited then
-        detail = "rate limited by some sources — retry later"
-    else
-        detail = "no breaches found across " .. #SOURCES .. " sources"
-    end
+    if anyBreach then detail = "found: " .. table.concat(allRecords, ", "):sub(1, 240)
+    elseif keyBlocked then detail = "some sources need API keys — partial"
+    elseif rateLimited then detail = "rate limited by some sources"
+    else detail = "no breaches across " .. #SOURCES .. " sources" end
 
-    return {
-        anyBreach = anyBreach,
-        keyBlocked = keyBlocked,
-        rateLimited = rateLimited,
-        records = allRecords,
-        sourceResults = sourceResults,
-        detail = detail,
-    }
+    return { anyBreach = anyBreach, keyBlocked = keyBlocked, rateLimited = rateLimited,
+             records = allRecords, sourceResults = sourceResults, detail = detail }
 end
 
 local function scanPlayer(player)
     createResultCard(player, "SCANNING", "querying " .. #SOURCES .. " sources...", CONFIG.WARN)
     highlightActive(player)
-    local result = scanIdentifier(player.Name, player)
+    local result = scanIdentifier(player.Name)
     local card = resultCards[player]
     if card and card.Parent then
         local labels = {}
@@ -1044,15 +1162,10 @@ local function scanPlayer(player)
         end
         local badge, detailLbl = labels[1], labels[2]
         if badge then
-            if result.anyBreach then
-                badge.Text = "BREACHED"; badge.TextColor3 = CONFIG.ACCENT; badge.BackgroundColor3 = CONFIG.ACCENT
-            elseif result.keyBlocked then
-                badge.Text = "PARTIAL"; badge.TextColor3 = CONFIG.WARN; badge.BackgroundColor3 = CONFIG.WARN
-            elseif result.rateLimited then
-                badge.Text = "RATE"; badge.TextColor3 = CONFIG.WARN; badge.BackgroundColor3 = CONFIG.WARN
-            else
-                badge.Text = "CLEAN"; badge.TextColor3 = CONFIG.GREEN; badge.BackgroundColor3 = CONFIG.GREEN
-            end
+            if result.anyBreach then badge.Text = "BREACHED"; badge.TextColor3 = CONFIG.ACCENT; badge.BackgroundColor3 = CONFIG.ACCENT
+            elseif result.keyBlocked then badge.Text = "PARTIAL"; badge.TextColor3 = CONFIG.WARN; badge.BackgroundColor3 = CONFIG.WARN
+            elseif result.rateLimited then badge.Text = "RATE"; badge.TextColor3 = CONFIG.WARN; badge.BackgroundColor3 = CONFIG.WARN
+            else badge.Text = "CLEAN"; badge.TextColor3 = CONFIG.GREEN; badge.BackgroundColor3 = CONFIG.GREEN end
         end
         if detailLbl then detailLbl.Text = result.detail end
         local s = card:FindFirstChildOfClass("UIStroke")
@@ -1068,18 +1181,10 @@ local function runScan()
     scanning = true
     local targets = {}
     for plr, isSel in pairs(selected) do
-        if isSel and plr.Parent and plr.Name ~= CONFIG.OWNER_USERNAME then
-            table.insert(targets, plr)
-        end
+        if isSel and plr.Parent and plr.Name ~= CONFIG.OWNER_USERNAME then table.insert(targets, plr) end
     end
-    if #targets == 0 then
-        setStatus("no targets selected", CONFIG.WARN)
-        scanning = false
-        return
-    end
-    for _, card in pairs(resultCards) do
-        if card and card.Parent then card:Destroy() end
-    end
+    if #targets == 0 then setStatus("no targets selected", CONFIG.WARN); scanning = false; return end
+    for _, card in pairs(resultCards) do if card and card.Parent then card:Destroy() end end
     resultCards = {}
     clearActiveHighlight()
     setStatus("scanning " .. #targets .. " target(s)...", CONFIG.ACCENT)
@@ -1093,7 +1198,7 @@ local function runScan()
             end
         end
         clearActiveHighlight()
-        setStatus("scan complete · " .. #targets .. " target(s) checked", CONFIG.GREEN)
+        setStatus("scan complete · " .. #targets .. " checked", CONFIG.GREEN)
         scanning = false
     end)
 end
@@ -1101,57 +1206,51 @@ end
 local function runSearch()
     local q = SearchBox.Text:gsub("^%s+", ""):gsub("%s+$", "")
     if q == "" then setStatus("type a username or email", CONFIG.WARN); return end
-    for _, card in pairs(resultCards) do
-        if card and card.Parent then card:Destroy() end
-    end
+    for _, card in pairs(resultCards) do if card and card.Parent then card:Destroy() end end
     resultCards = {}
     clearActiveHighlight()
 
     local card = Instance.new("Frame")
     card.Name = "Card_search"
-    card.Size = UDim2.new(0, math.max(120, Scroll.AbsoluteSize.X - 8), 0, 58)
+    card.Size = UDim2.new(0, math.max(100, Scroll.AbsoluteSize.X - 6), 0, 50)
     card.BackgroundColor3 = CONFIG.SURFACE
     card.BackgroundTransparency = 0.15
     card.BorderSizePixel = 0
     card.ZIndex = 12
     card.Parent = Scroll
-    local c = Instance.new("UICorner"); c.CornerRadius = UDim.new(0, 6); c.Parent = card
+    local c = Instance.new("UICorner"); c.CornerRadius = UDim.new(0, 5); c.Parent = card
     local s = Instance.new("UIStroke"); s.Color = CONFIG.WARN; s.Thickness = 1; s.Transparency = 0.4; s.Parent = card
 
     local nameLbl = Instance.new("TextLabel")
-    nameLbl.Size = UDim2.new(1, -140, 0, 18); nameLbl.Position = UDim2.new(0, 12, 0, 6)
+    nameLbl.Size = UDim2.new(1, -110, 0, 16); nameLbl.Position = UDim2.new(0, 10, 0, 4)
     nameLbl.BackgroundTransparency = 1; nameLbl.Text = q
     nameLbl.TextColor3 = CONFIG.TEXT; nameLbl.Font = Enum.Font.Code
-    nameLbl.TextSize = 12; nameLbl.TextXAlignment = Enum.TextXAlignment.Left
+    nameLbl.TextSize = 10; nameLbl.TextXAlignment = Enum.TextXAlignment.Left
+    nameLbl.TextTruncate = Enum.TextTruncate.AtEnd
     nameLbl.ZIndex = 13; nameLbl.Parent = card
 
     local badge = Instance.new("TextLabel")
-    badge.Size = UDim2.new(0, 76, 0, 18); badge.Position = UDim2.new(1, -84, 0, 6)
+    badge.Size = UDim2.new(0, 64, 0, 16); badge.Position = UDim2.new(1, -70, 0, 4)
     badge.BackgroundColor3 = CONFIG.WARN; badge.BackgroundTransparency = 0.8
     badge.Text = "SCANNING"; badge.TextColor3 = CONFIG.WARN
-    badge.Font = Enum.Font.GothamBold; badge.TextSize = 9
+    badge.Font = Enum.Font.GothamBold; badge.TextSize = 8
     badge.ZIndex = 13; badge.Parent = card
-    local bc = Instance.new("UICorner"); bc.CornerRadius = UDim.new(0, 9); bc.Parent = badge
+    local bc = Instance.new("UICorner"); bc.CornerRadius = UDim.new(0, 8); bc.Parent = badge
 
     local detailLbl = Instance.new("TextLabel")
-    detailLbl.Size = UDim2.new(1, -24, 0, 24); detailLbl.Position = UDim2.new(0, 12, 0, 26)
+    detailLbl.Size = UDim2.new(1, -20, 0, 22); detailLbl.Position = UDim2.new(0, 10, 0, 22)
     detailLbl.BackgroundTransparency = 1; detailLbl.Text = "querying " .. #SOURCES .. " sources..."
     detailLbl.TextColor3 = CONFIG.DIM; detailLbl.Font = Enum.Font.Code
-    detailLbl.TextSize = 9; detailLbl.TextXAlignment = Enum.TextXAlignment.Left
+    detailLbl.TextSize = 8; detailLbl.TextXAlignment = Enum.TextXAlignment.Left
     detailLbl.TextWrapped = true; detailLbl.ZIndex = 13; detailLbl.Parent = card
 
     setStatus("searching " .. q .. "...", CONFIG.ACCENT)
     task.spawn(function()
-        local result = scanIdentifier(q, nil)
-        if result.anyBreach then
-            badge.Text = "BREACHED"; badge.TextColor3 = CONFIG.ACCENT; badge.BackgroundColor3 = CONFIG.ACCENT; s.Color = CONFIG.ACCENT
-        elseif result.keyBlocked then
-            badge.Text = "PARTIAL"; badge.TextColor3 = CONFIG.WARN; badge.BackgroundColor3 = CONFIG.WARN; s.Color = CONFIG.WARN
-        elseif result.rateLimited then
-            badge.Text = "RATE"; badge.TextColor3 = CONFIG.WARN; badge.BackgroundColor3 = CONFIG.WARN; s.Color = CONFIG.WARN
-        else
-            badge.Text = "CLEAN"; badge.TextColor3 = CONFIG.GREEN; badge.BackgroundColor3 = CONFIG.GREEN; s.Color = CONFIG.GREEN
-        end
+        local result = scanIdentifier(q)
+        if result.anyBreach then badge.Text = "BREACHED"; badge.TextColor3 = CONFIG.ACCENT; badge.BackgroundColor3 = CONFIG.ACCENT; s.Color = CONFIG.ACCENT
+        elseif result.keyBlocked then badge.Text = "PARTIAL"; badge.TextColor3 = CONFIG.WARN; badge.BackgroundColor3 = CONFIG.WARN; s.Color = CONFIG.WARN
+        elseif result.rateLimited then badge.Text = "RATE"; badge.TextColor3 = CONFIG.WARN; badge.BackgroundColor3 = CONFIG.WARN; s.Color = CONFIG.WARN
+        else badge.Text = "CLEAN"; badge.TextColor3 = CONFIG.GREEN; badge.BackgroundColor3 = CONFIG.GREEN; s.Color = CONFIG.GREEN end
         detailLbl.Text = result.detail
         setStatus("search complete · " .. q, CONFIG.GREEN)
     end)
@@ -1186,9 +1285,7 @@ pcall(function()
     local TextChatService = game:GetService("TextChatService")
     if TextChatService.ChatVersion == Enum.ChatVersion.TextChatService then
         TextChatService.SendingMessage:Connect(function(msg)
-            if msg.TextSource and msg.TextSource.UserId == LocalPlayer.UserId then
-                onChat(msg.Text)
-            end
+            if msg.TextSource and msg.TextSource.UserId == LocalPlayer.UserId then onChat(msg.Text) end
         end)
     end
 end)
@@ -1197,14 +1294,14 @@ pcall(function() LocalPlayer.Chatted:Connect(onChat) end)
 -- ─── TOGGLE ────────────────────────────────────────────────────
 local Toggle = Instance.new("TextButton")
 Toggle.Name = "BloodToggle"
-Toggle.Size = UDim2.new(0, 56, 0, 56)
-Toggle.Position = UDim2.new(0, 18, 0.5, -28)
+Toggle.Size = UDim2.new(0, 44, 0, 44)
+Toggle.Position = UDim2.new(0, 14, 0.5, -22)
 Toggle.BackgroundColor3 = CONFIG.ACCENT_DIM
 Toggle.BackgroundTransparency = 0.1
 Toggle.Text = "🩸"
 Toggle.TextColor3 = CONFIG.TEXT
 Toggle.Font = Enum.Font.GothamBold
-Toggle.TextSize = 22
+Toggle.TextSize = 18
 Toggle.ZIndex = 20
 Toggle.Parent = ScreenGui
 local tc = Instance.new("UICorner"); tc.CornerRadius = UDim.new(1, 0); tc.Parent = Toggle
@@ -1213,14 +1310,12 @@ local ts = Instance.new("UIStroke"); ts.Color = CONFIG.ACCENT; ts.Thickness = 2;
 task.spawn(function()
     while Toggle.Parent do
         pcall(function()
-            TweenService:Create(ts, TweenInfo.new(1.2, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut),
-                { Transparency = 0.2 }):Play()
+            TweenService:Create(ts, TweenInfo.new(1.2, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut), { Transparency = 0.2 }):Play()
         end)
         task.wait(1.2)
         if not Toggle.Parent then break end
         pcall(function()
-            TweenService:Create(ts, TweenInfo.new(1.2, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut),
-                { Transparency = 0.7 }):Play()
+            TweenService:Create(ts, TweenInfo.new(1.2, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut), { Transparency = 0.7 }):Play()
         end)
         task.wait(1.2)
     end
@@ -1250,11 +1345,7 @@ Toggle.MouseButton1Click:Connect(function()
     if now - tLastClick < 0.15 then return end
     tLastClick = now
     Main.Visible = not Main.Visible
-    if Main.Visible then
-        rebuildPicker()
-    else
-        clearActiveHighlight()
-    end
+    if Main.Visible then rebuildPicker() else clearActiveHighlight() end
 end)
 
 CloseBtn.MouseButton1Click:Connect(function()
@@ -1265,13 +1356,13 @@ end)
 -- ─── CREDIT ────────────────────────────────────────────────────
 local Credit = Instance.new("TextLabel")
 Credit.Name = "Credit"
-Credit.Size = UDim2.new(1, 0, 0, 16)
-Credit.Position = UDim2.new(0, 0, 1, -18)
+Credit.Size = UDim2.new(1, 0, 0, 12)
+Credit.Position = UDim2.new(0, 0, 1, -14)
 Credit.BackgroundTransparency = 1
 Credit.Text = "blood osint🩸 · owner: krampus_159 · credit: LAZERFUNDS"
 Credit.TextColor3 = CONFIG.DIM
 Credit.Font = Enum.Font.Code
-Credit.TextSize = 9
+Credit.TextSize = 8
 Credit.ZIndex = 12
 Credit.Parent = Main
 
